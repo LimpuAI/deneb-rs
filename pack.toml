@@ -1,7 +1,7 @@
 # deneb 标准插件包打包描述（aixpack，见 https://github.com/LimpuAI/aixpack docs/plugin-package.md）。
 [pack]
 id = "limpuai/deneb-rs"
-version = "0.1.0"
+version = "0.2.0"
 world = "deneb:viz@5.0.0"
 domain_key = "chart-renderer"
 summary = "Vega-Lite-inspired chart renderer (native + wasm dual path)"

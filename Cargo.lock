@@ -872,14 +872,14 @@ dependencies = [
 
 [[package]]
 name = "deneb-component"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "deneb-core",
 ]
 
 [[package]]
 name = "deneb-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arrow",
  "bytes",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "deneb-demo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "arrow",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "deneb-wit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "deneb-component",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "deneb-wit-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "deneb-wit",
  "wit-bindgen",
