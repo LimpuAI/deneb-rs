@@ -18,4 +18,4 @@ aixpack --root . build && aixpack --root . pkg --zip   # 产包（dist/，不入
 
 ## 打包身份
 
-world `deneb:viz@4.0.0` · 域键 `chart-renderer` · 组件 crate `crates/deneb-wit-wasm`（pack.toml 为准）。
+world `deneb:viz@5.0.0` · 域键 `chart-renderer` · 组件 crate `crates/deneb-wit-wasm`（pack.toml 为准）。

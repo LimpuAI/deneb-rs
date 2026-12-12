@@ -419,6 +419,7 @@ fn wit_to_bg_interaction(s: &WitInteractionState) -> BgInteractionState {
 // ——— WitXxx → bindgen 生成类型 ———
 
 fn wit_to_bg_chart_spec(spec: &WitChartSpec) -> BgChartSpec {
+    use exports::deneb::viz::chart_renderer as cr;
     BgChartSpec {
         mark: spec.mark.clone(),
         x_field: spec.x_field.clone(),
@@ -440,6 +441,106 @@ fn wit_to_bg_chart_spec(spec: &WitChartSpec) -> BgChartSpec {
                 easing: a.easing.clone(),
                 disable: a.disable,
             }
+        }),
+        // v5 样式面
+        series_style: spec.series_style.iter().map(|s| cr::SeriesStyle {
+            field_value: s.field_value.clone(),
+            color: s.color.clone(),
+            stroke_width: s.stroke_width,
+            dash: s.dash.clone(),
+            pattern: s.pattern.map(|p| match p {
+                deneb_wit::WitFillPattern::Solid => cr::FillPattern::Solid,
+                deneb_wit::WitFillPattern::Hatch => cr::FillPattern::Hatch,
+            }),
+            fill_opacity: s.fill_opacity,
+            pattern_cap: s.pattern_cap,
+            point: s.point,
+            pattern_color: s.pattern_color.clone(),
+            pattern_spacing: s.pattern_spacing,
+        }).collect(),
+        reference_lines: spec.reference_lines.iter().map(|rl| cr::ReferenceLine {
+            axis: match rl.axis {
+                deneb_wit::WitReferenceAxis::X => cr::ReferenceAxis::X,
+                deneb_wit::WitReferenceAxis::Y => cr::ReferenceAxis::Y,
+            },
+            value: match rl.value {
+                deneb_wit::WitReferenceValue::Number(n) => cr::ReferenceValue::Number(n),
+                deneb_wit::WitReferenceValue::Now => cr::ReferenceValue::Now,
+            },
+            style: match rl.style {
+                deneb_wit::WitReferenceLineStyle::Dashed => cr::ReferenceLineStyle::Dashed,
+                deneb_wit::WitReferenceLineStyle::Solid => cr::ReferenceLineStyle::Solid,
+            },
+            color: rl.color.clone(),
+            label: rl.label.clone(),
+        }).collect(),
+        axis_config: spec.axis_config.as_ref().map(|cfg| cr::AxisConfig {
+            x: cfg.x.as_ref().map(|s| cr::AxisStyle {
+                show: s.show,
+                position: s.position.map(|p| match p {
+                    deneb_wit::WitAxisPosition::Left => cr::AxisPosition::Left,
+                    deneb_wit::WitAxisPosition::Right => cr::AxisPosition::Right,
+                    deneb_wit::WitAxisPosition::Top => cr::AxisPosition::Top,
+                    deneb_wit::WitAxisPosition::Bottom => cr::AxisPosition::Bottom,
+                }),
+                format: s.format.clone(),
+                max: s.max,
+                nice: s.nice,
+                number_format: s.number_format.clone(),
+                title: s.title.clone(),
+                band_padding: s.band_padding,
+                values: s.values.clone(),
+                group_padding: s.group_padding,
+            }),
+            y: cfg.y.as_ref().map(|s| cr::AxisStyle {
+                show: s.show,
+                position: s.position.map(|p| match p {
+                    deneb_wit::WitAxisPosition::Left => cr::AxisPosition::Left,
+                    deneb_wit::WitAxisPosition::Right => cr::AxisPosition::Right,
+                    deneb_wit::WitAxisPosition::Top => cr::AxisPosition::Top,
+                    deneb_wit::WitAxisPosition::Bottom => cr::AxisPosition::Bottom,
+                }),
+                format: s.format.clone(),
+                max: s.max,
+                nice: s.nice,
+                number_format: s.number_format.clone(),
+                title: s.title.clone(),
+                band_padding: s.band_padding,
+                values: s.values.clone(),
+                group_padding: s.group_padding,
+            }),
+            // v5 grid 面(show=false 全隐网格线;x/y 每轴声明恒胜全局;虚线节律走 theme.grid-dash)
+            grid: cfg.grid.as_ref().map(|g| cr::GridStyle {
+                show: g.show,
+                x: g.x,
+                y: g.y,
+            }),
+        }),
+        // v5 标注/布局面（含值标注 padding/only）
+        value_labels: spec.value_labels.as_ref().map(|vl| cr::ValueLabelsConfig {
+            bubble: vl.bubble,
+            color: vl.color.clone(),
+            format: vl.format.clone(),
+            font_size: vl.font_size,
+            padding: vl.padding,
+            only: vl.only.clone(),
+        }),
+        bar_radius: spec.bar_radius,
+        margin: spec
+            .margin
+            .map(|(top, right, bottom, left)| cr::Margin { top, right, bottom, left }),
+        legend: spec.legend,
+        font_size: spec.font_size,
+        live: spec.live,
+        interpolate: spec.interpolate.map(|m| match m {
+            deneb_wit::WitInterpolateMethod::Linear => cr::InterpolateMethod::Linear,
+            deneb_wit::WitInterpolateMethod::Monotone => cr::InterpolateMethod::Monotone,
+            deneb_wit::WitInterpolateMethod::Step => cr::InterpolateMethod::Step,
+            deneb_wit::WitInterpolateMethod::Basis => cr::InterpolateMethod::Basis,
+        }),
+        bar_mode: spec.bar_mode.map(|m| match m {
+            deneb_wit::WitBarMode::Stack => cr::BarMode::Stack,
+            deneb_wit::WitBarMode::Group => cr::BarMode::Group,
         }),
     }
 }

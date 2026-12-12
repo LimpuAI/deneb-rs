@@ -123,6 +123,14 @@ pub trait Theme: Clone {
     /// 获取背景颜色
     fn background_color(&self) -> &str;
 
+    /// 背景是否全透明（plot chrome 语义）：透明 = 卡面融合态，
+    /// 整图底色与 plot 外框**同源关闭**（外框的存在意义是划出 plot 对
+    /// 图表底的边界；底透明时框悬浮为孤立描边）。宿主 AiX
+    /// `style.background: "transparent"` 经 ThemeRecord 注入本面。
+    fn background_is_transparent(&self) -> bool {
+        deneb_core::color::is_fully_transparent(self.background_color())
+    }
+
     /// 获取前景颜色（文本、轴线等）
     fn foreground_color(&self) -> &str;
 
@@ -145,6 +153,13 @@ pub trait Theme: Clone {
 
     /// 获取网格线样式
     fn grid_stroke(&self) -> StrokeStyle;
+
+    /// 网格虚线节律(px 线段/间隙交替;None = 实线 — 向后兼容)
+    ///
+    /// 内置主题恒为实线(None);宿主经 ThemeRecord.grid_dash 注入。
+    fn grid_dash(&self) -> Option<Vec<f64>> {
+        None
+    }
 
     /// 获取轴线样式
     fn axis_stroke(&self) -> StrokeStyle;
@@ -624,6 +639,8 @@ pub struct ThemeRecord {
     pub tick_font_size: f64,
     /// 边距 (top, right, bottom, left)
     pub margin: (f64, f64, f64, f64),
+    /// 网格虚线节律(px;None = 实线 — 向后兼容;v5 WIT theme.grid-dash 注入)
+    pub grid_dash: Option<Vec<f64>>,
 }
 
 impl Default for ThemeRecord {
@@ -655,6 +672,7 @@ impl Default for ThemeRecord {
             label_font_size: 12.0,
             tick_font_size: 12.0,
             margin: (30.0, 20.0, 40.0, 50.0),
+            grid_dash: None,
         }
     }
 }
@@ -722,6 +740,10 @@ impl Theme for ThemeRecordTheme {
 
     fn grid_stroke(&self) -> StrokeStyle {
         StrokeStyle::Color(self.record.grid.clone())
+    }
+
+    fn grid_dash(&self) -> Option<Vec<f64>> {
+        self.record.grid_dash.clone()
     }
 
     fn axis_stroke(&self) -> StrokeStyle {
@@ -1100,5 +1122,29 @@ mod tests {
             CappuccinoTheme.name(),
         ];
         assert_eq!(names, vec!["Default", "Dark", "Forest", "Nordic", "Cappuccino"]);
+    }
+
+    // ---- v5:ThemeRecord grid_dash 注入 ----
+
+    #[test]
+    fn test_builtin_themes_grid_dash_solid() {
+        // 内置主题恒实线(None)— 向后兼容
+        assert_eq!(DefaultTheme.grid_dash(), None);
+        assert_eq!(DarkTheme.grid_dash(), None);
+        assert_eq!(ForestTheme.grid_dash(), None);
+        assert_eq!(NordicTheme.grid_dash(), None);
+        assert_eq!(CappuccinoTheme.grid_dash(), None);
+    }
+
+    #[test]
+    fn test_theme_record_grid_dash_injection() {
+        let mut record = ThemeRecord::default();
+        assert_eq!(record.grid_dash, None);
+        let solid = ThemeRecordTheme::new(record.clone());
+        assert_eq!(solid.grid_dash(), None);
+
+        record.grid_dash = Some(vec![6.0, 4.0]);
+        let dashed = ThemeRecordTheme::new(record);
+        assert_eq!(dashed.grid_dash(), Some(vec![6.0, 4.0]));
     }
 }

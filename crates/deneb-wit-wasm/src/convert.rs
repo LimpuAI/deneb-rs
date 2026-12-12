@@ -1,13 +1,11 @@
 //! guest 侧类型转换 — wit-bindgen 类型 ↔ deneb-wit Wit* 类型 ↔ limpuai:data 类型
 
+use crate::limpuai::data::types::{DataTable as LimpuDataTable, FieldValue as LimpuFieldValue};
 use deneb_wit::wit_types::*;
-use crate::limpuai::data::types::{
-    DataTable as LimpuDataTable, FieldValue as LimpuFieldValue,
-};
 
+use crate::echodawn::canvas::draw as cw;
 use crate::exports::deneb::viz::chart_renderer as cr;
 use crate::exports::deneb::viz::data_parser as dp;
-use crate::echodawn::canvas::draw as cw;
 
 // ---------- data-parser:WitDataTable ↔ bindgen / limpuai → Wit ----------
 
@@ -137,6 +135,102 @@ pub fn bindgen_to_wit_chart_spec(spec: cr::ChartSpec) -> WitChartSpec {
             easing: a.easing,
             disable: a.disable,
         }),
+        // v5 样式面
+        series_style: spec
+            .series_style
+            .into_iter()
+            .map(|s| WitSeriesStyle {
+                field_value: s.field_value,
+                color: s.color,
+                stroke_width: s.stroke_width,
+                dash: s.dash,
+                pattern: s.pattern.map(|p| match p {
+                    cr::FillPattern::Solid => WitFillPattern::Solid,
+                    cr::FillPattern::Hatch => WitFillPattern::Hatch,
+                }),
+                fill_opacity: s.fill_opacity,
+                pattern_cap: s.pattern_cap,
+                point: s.point,
+                pattern_color: s.pattern_color.clone(),
+                pattern_spacing: s.pattern_spacing,
+            })
+            .collect(),
+        reference_lines: spec
+            .reference_lines
+            .into_iter()
+            .map(|rl| WitReferenceLine {
+                axis: match rl.axis {
+                    cr::ReferenceAxis::X => WitReferenceAxis::X,
+                    cr::ReferenceAxis::Y => WitReferenceAxis::Y,
+                },
+                value: match rl.value {
+                    cr::ReferenceValue::Number(n) => WitReferenceValue::Number(n),
+                    cr::ReferenceValue::Now => WitReferenceValue::Now,
+                },
+                style: match rl.style {
+                    cr::ReferenceLineStyle::Dashed => WitReferenceLineStyle::Dashed,
+                    cr::ReferenceLineStyle::Solid => WitReferenceLineStyle::Solid,
+                },
+                color: rl.color,
+                label: rl.label,
+            })
+            .collect(),
+        axis_config: spec.axis_config.map(|cfg| WitAxisConfig {
+            x: cfg.x.map(|s| bindgen_axis_style_to_wit(s)),
+            y: cfg.y.map(|s| bindgen_axis_style_to_wit(s)),
+            grid: cfg.grid.map(|g| WitGridStyle {
+                show: g.show,
+                x: g.x,
+                y: g.y,
+            }),
+        }),
+        // v5 标注/布局面
+        value_labels: spec.value_labels.map(|vl| WitValueLabelsConfig {
+            bubble: vl.bubble,
+            color: vl.color,
+            format: vl.format,
+            font_size: vl.font_size,
+            padding: vl.padding,
+            only: vl.only,
+        }),
+        bar_radius: spec.bar_radius,
+        margin: spec.margin.map(|m| (m.top, m.right, m.bottom, m.left)),
+        legend: spec.legend,
+        font_size: spec.font_size,
+        live: spec.live,
+        interpolate: spec.interpolate.map(|m| match m {
+            cr::InterpolateMethod::Linear => WitInterpolateMethod::Linear,
+            cr::InterpolateMethod::Monotone => WitInterpolateMethod::Monotone,
+            cr::InterpolateMethod::Step => WitInterpolateMethod::Step,
+            cr::InterpolateMethod::Basis => WitInterpolateMethod::Basis,
+        }),
+        bar_mode: spec.bar_mode.map(|m| match m {
+            cr::BarMode::Stack => WitBarMode::Stack,
+            cr::BarMode::Group => WitBarMode::Group,
+        }),
+    }
+}
+
+/// bindgen axis-style → WIT axis-style(v5)
+fn bindgen_axis_style_to_wit(s: cr::AxisStyle) -> WitAxisStyle {
+    WitAxisStyle {
+        show: s.show,
+        position: s.position.map(|p| match p {
+            cr::AxisPosition::Left => WitAxisPosition::Left,
+            cr::AxisPosition::Right => WitAxisPosition::Right,
+            cr::AxisPosition::Top => WitAxisPosition::Top,
+            cr::AxisPosition::Bottom => WitAxisPosition::Bottom,
+        }),
+        format: s.format,
+        // nice-domain 面
+        max: s.max,
+        nice: s.nice,
+        // v5 轴面扩:数值格式符 / 标题 / band 内边距 / 显式刻度值 / group 子带内边距
+        number_format: s.number_format,
+        title: s.title,
+        band_padding: s.band_padding,
+        values: s.values,
+        group_padding: s.group_padding,
     }
 }
 
@@ -161,6 +255,7 @@ pub fn bindgen_to_wit_theme(theme: cr::Theme) -> WitTheme {
             theme.margin.bottom,
             theme.margin.left,
         ),
+        grid_dash: theme.grid_dash,
     }
 }
 
@@ -177,7 +272,11 @@ fn wit_layer_to_bindgen(l: WitLayer) -> cr::Layer {
         kind: l.kind,
         dirty: l.dirty,
         z_index: l.z_index,
-        commands: l.commands.into_iter().map(wit_draw_cmd_to_bindgen).collect(),
+        commands: l
+            .commands
+            .into_iter()
+            .map(wit_draw_cmd_to_bindgen)
+            .collect(),
         opts: l.opts.map(wit_layer_opts_to_bindgen),
     }
 }
@@ -209,7 +308,10 @@ fn wit_paint_to_bindgen(p: WitPaint) -> cw::Paint {
             stops: g
                 .stops
                 .into_iter()
-                .map(|s| cw::GradientStop { pos: s.pos, color: s.color })
+                .map(|s| cw::GradientStop {
+                    pos: s.pos,
+                    color: s.color,
+                })
                 .collect(),
         }),
     }
@@ -229,7 +331,11 @@ fn wit_anim_to_bindgen(a: WitAnimDesc) -> cr::AnimDesc {
         keyframes: a
             .keyframes
             .into_iter()
-            .map(|k| cw::Keyframe { t: k.t, value: k.value, easing: k.easing })
+            .map(|k| cw::Keyframe {
+                t: k.t,
+                value: k.value,
+                easing: k.easing,
+            })
             .collect(),
         duration_ms: a.duration_ms,
         delay_ms: a.delay_ms,
@@ -274,9 +380,15 @@ fn wit_draw_cmd_to_bindgen(c: WitDrawCmd) -> cr::DrawCmd {
         group_depth: c.group_depth,
         id: c.id,
         anims: c.anims.into_iter().map(wit_anim_to_bindgen).collect(),
-        fill_gradient_along: c
-            .fill_gradient_along
-            .map(|stops| stops.into_iter().map(|g| cw::GradientStop { pos: g.pos, color: g.color }).collect()),
+        fill_gradient_along: c.fill_gradient_along.map(|stops| {
+            stops
+                .into_iter()
+                .map(|g| cw::GradientStop {
+                    pos: g.pos,
+                    color: g.color,
+                })
+                .collect()
+        }),
     }
 }
 

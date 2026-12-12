@@ -73,11 +73,18 @@ impl ScatterChart {
         // 6. 为每个系列生成散点
         let palette = theme.palette(series.len().max(1));
         let mut scatter_commands = Vec::new();
+        let mut legend_colors = Vec::new();
         let mut all_hit_regions = Vec::new();
 
-        for (series_idx, (_series_key, series_data)) in series.iter().enumerate() {
-            let color = palette.get(series_idx % palette.len())
-                .unwrap_or(&palette[0]);
+        for (series_idx, (series_key, series_data)) in series.iter().enumerate() {
+            let palette_color = palette.get(series_idx % palette.len())
+                .unwrap_or(&palette[0]).clone();
+            // v5 per-series 样式覆盖(color encoding 字段值匹配,"*" 通配)
+            let style = spec.series_style_for(series_key.as_deref());
+            let color = style
+                .and_then(|s| s.color.clone())
+                .unwrap_or_else(|| palette_color.clone());
+            legend_colors.push(color.clone());
 
             // 映射数据到像素坐标
             let points = Self::map_data_to_points(
@@ -107,7 +114,7 @@ impl ScatterChart {
                     cx: *x,
                     cy: *y,
                     r: radius,
-                    fill: Some(FillStyle::Color(color.to_string())),
+                    fill: Some(FillStyle::Color(color.clone())),
                     stroke: None,
                     id: Some(*original_idx as u32),
 };
@@ -132,16 +139,36 @@ impl ScatterChart {
             }
         }
 
-        // 7. 生成轴指令（grid + axis layers）
+        // 7. 参考线(v5 样式面)— Annotation 层,非交互件不入 hit-regions
+        let x_max = spec.encoding.x.as_ref()
+            .and_then(|f| data.get_column(&f.name))
+            .and_then(|col| Self::get_numeric_range(col).ok())
+            .map(|(_, max)| max);
+        let y_max = spec.encoding.y.as_ref()
+            .and_then(|f| data.get_column(&f.name))
+            .and_then(|col| Self::get_numeric_range(col).ok())
+            .map(|(_, max)| max);
+        let annotation_commands = super::shared::render_reference_lines(
+            spec,
+            theme,
+            &layout.plot_area,
+            x_max,
+            y_max,
+            |v| x_scale.map(v),
+            |v| y_scale.map(v),
+        );
+
+        // 8. 生成轴指令（grid + axis layers）
         let (grid_commands, axis_commands) = super::shared::render_cartesian_grid_and_axes(
+            spec,
             &layout,
             theme,
         );
 
-        // 8. 生成背景指令
+        // 9. 生成背景指令
         let background_commands = super::shared::render_background(spec, theme);
 
-        // 9. 组装 RenderLayers
+        // 10. 组装 RenderLayers
         let mut layers = RenderLayers::new();
 
         // Background 层
@@ -153,6 +180,9 @@ impl ScatterChart {
         // Axis 层
         layers.update_layer(LayerKind::Axis, axis_commands);
 
+        // Annotation 层(参考线)
+        layers.update_layer(LayerKind::Annotation, annotation_commands);
+
         // Data 层
         let data_output = RenderOutput::from_commands(scatter_commands);
         layers.update_layer(LayerKind::Data, data_output);
@@ -162,15 +192,13 @@ impl ScatterChart {
             layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &layout.plot_area));
         }
 
-        // Legend 层(多系列;T26)
-        if series.len() >= 2 {
+        // Legend 层(多系列;T26;v5 per-series 颜色覆盖同步进图例)
+        if spec.legend_visible(series.len()) {
             let labels: Vec<String> = series.iter().map(|(k, _)| k.clone().unwrap_or_default()).collect();
-            let colors: Vec<String> = (0..series.len())
-                .map(|i| palette.get(i % palette.len()).unwrap_or(&palette[0]).clone())
-                .collect();
+            let colors = legend_colors;
             layers.update_layer(
                 LayerKind::Legend,
-                super::shared::render_legend(theme, &labels, &colors, &layout.plot_area),
+                super::shared::render_legend(spec, theme, &labels, &colors, &layout.plot_area),
             );
         }
 
@@ -284,6 +312,9 @@ impl ScatterChart {
         let (min, max) = Self::get_numeric_range(column)?;
 
         let range = (plot_area.y + plot_area.height, plot_area.y); // Y 轴翻转
+
+        // v5 nice-domain 面：域上界策略单源（与布局轴刻度同策略）
+        let max = crate::layout::resolve_y_domain_max(spec, max);
 
         Ok(LinearScale::new(min, max, range.0, range.1))
     }

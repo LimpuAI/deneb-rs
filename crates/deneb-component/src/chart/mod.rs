@@ -5,11 +5,14 @@
 /// Shared rendering helpers
 pub mod shared;
 
+/// line/area 路径插值器(Vega-Lite interpolate 词表单源)
+pub mod interpolate;
+
 /// mark 级 Tier 1 动画(MarkAnim 的 15 种 mark 实现 + Mark 分发)
 pub mod mark_anim;
 
-pub mod line;
 pub mod bar;
+pub mod line;
 
 /// ScatterChart 实现
 pub mod scatter;
@@ -50,7 +53,7 @@ pub mod chord;
 /// ContourChart 实现
 pub mod contour_chart;
 
-use deneb_core::{RenderLayers, HitRegion};
+use deneb_core::{HitRegion, RenderLayers};
 
 /// Chart 渲染结果
 ///
@@ -113,21 +116,21 @@ impl From<RenderLayers> for ChartOutput {
     }
 }
 
-pub use line::LineChart;
-pub use bar::BarChart;
-pub use scatter::ScatterChart;
 pub use area::AreaChart;
-pub use histogram::HistogramChart;
-pub use waterfall::WaterfallChart;
-pub use candlestick::CandlestickChart;
+pub use bar::BarChart;
 pub use box_plot::BoxPlotChart;
-pub use strip::StripChart;
-pub use sankey::SankeyChart;
+pub use candlestick::CandlestickChart;
 pub use chord::ChordChart;
 pub use contour_chart::ContourChart;
 pub use heatmap::HeatmapChart;
+pub use histogram::HistogramChart;
+pub use line::LineChart;
 pub use pie::PieChart;
 pub use radar::RadarChart;
+pub use sankey::SankeyChart;
+pub use scatter::ScatterChart;
+pub use strip::StripChart;
+pub use waterfall::WaterfallChart;
 
 #[cfg(test)]
 mod tests {

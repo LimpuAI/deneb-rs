@@ -37,6 +37,17 @@ fn main() -> Result<(), String> {
         height: 600.0,
         title: Some("示例柱状图".to_string()),
         animation: None,
+        series_style: Vec::new(),
+        reference_lines: Vec::new(),
+        axis_config: None,
+        value_labels: None,
+        bar_radius: None,
+        margin: None,
+        legend: None,
+        font_size: None,
+        live: None,
+        interpolate: None,
+        bar_mode: None,
     };
     let mut session = ChartSession::new(spec, None)?;
     session.update_data(csv_data, "csv")?;
@@ -97,6 +108,17 @@ fn main() -> Result<(), String> {
         height: 400.0,
         title: Some("示例折线图".to_string()),
         animation: None,
+        series_style: Vec::new(),
+        reference_lines: Vec::new(),
+        axis_config: None,
+        value_labels: None,
+        bar_radius: None,
+        margin: None,
+        legend: None,
+        font_size: None,
+        live: None,
+        interpolate: None,
+        bar_mode: None,
     }).unwrap();
     println!("图表规格 JSON(前 120 字符):\n{}", &spec_json[..120.min(spec_json.len())]);
 

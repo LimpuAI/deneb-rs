@@ -68,6 +68,18 @@ fn run_wasm(host: &mut WasmHost, data: &[u8]) -> Result<(), Box<dyn std::error::
         height: 600.0,
         title: Some("Contour Chart Demo (WASM)".to_string()),
         animation: None,
+        series_style: Vec::new(),
+        reference_lines: Vec::new(),
+        axis_config: None,
+        // v5 标注/布局面（demo 不声明，取缺省行为）
+        value_labels: None,
+        bar_radius: None,
+        margin: None,
+        legend: None,
+        font_size: None,
+        live: None,
+        interpolate: None,
+        bar_mode: None,
     };
 
     let wit_result = host.render(data, "csv", &wit_spec)?;

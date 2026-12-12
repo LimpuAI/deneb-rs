@@ -95,6 +95,40 @@ pub fn with_alpha(color: &str, alpha: f64) -> String {
     }
 }
 
+/// 全透明判定（plot chrome 语义）：`transparent` 关键字（CSS 命名
+/// 色，deneb Rgba 词表外——显式词）或解析后 alpha = 0。图表 chrome
+/// 开关单点：主题 background 全透明 = 卡面融合态，整图底色与 plot
+/// 外框同源关闭。
+pub fn is_fully_transparent(color: &str) -> bool {
+    let c = color.trim().to_lowercase();
+    if c == "transparent" {
+        return true;
+    }
+    matches!(Rgba::parse(color), Some(rgba) if rgba.a <= 0.0)
+}
+
+/// 对比墨色（值标注气泡反色文字单点）：按底色感知亮度选黑/白墨，
+/// 保证文字在任意底色上可读。 sales 实证：主题 background 全透明时
+/// 「文字取主题背景色」退化为 alpha 0（隐形文字 = 空白红斑），墨色改由
+/// 气泡底色亮度决定，与背景解耦。
+///
+/// - 亮度按 Rec.601 加权（0.299/0.587/0.114，sRGB 字节线性组合）；
+/// - 阈值 0.62：亮底（≥）出深墨 `#1c1c1e`，暗底出白墨 `#ffffff`；
+/// - 解析失败（未知名）回退白色（深色 accent 缺省态最常见）。
+pub fn contrast_ink(background: &str) -> String {
+    match Rgba::parse(background) {
+        Some(c) => {
+            let luma = (0.299 * c.r as f64 + 0.587 * c.g as f64 + 0.114 * c.b as f64) / 255.0;
+            if luma >= 0.62 {
+                "#1c1c1e".to_string()
+            } else {
+                "#ffffff".to_string()
+            }
+        }
+        None => "#ffffff".to_string(),
+    }
+}
+
 /// 向白色混合(hover ColorPop 提亮):amount ∈ [0,1]。
 pub fn lighten(color: &str, amount: f64) -> String {
     mix_toward(color, "#ffffff", amount)
@@ -153,6 +187,20 @@ mod tests {
         assert!((parsed.a - 0.16).abs() < 1e-3, "{}", parsed.a);
         // 解析失败回退原串
         assert_eq!(with_alpha("rebeccapurple-ish", 0.5), "rebeccapurple-ish");
+    }
+
+    #[test]
+    fn test_contrast_ink() {
+        // 暗底 → 白墨
+        assert_eq!(contrast_ink("#d6244c"), "#ffffff"); // sales 红气泡
+        assert_eq!(contrast_ink("#000000"), "#ffffff");
+        // 亮底 → 深墨
+        assert_eq!(contrast_ink("#eeeeee"), "#1c1c1e");
+        assert_eq!(contrast_ink("#ffffff"), "#1c1c1e");
+        // 半透明底按 RGB 亮度判定(alpha 不参与——墨色对的是合成观感)
+        assert_eq!(contrast_ink("rgba(230,230,230,0.4)"), "#1c1c1e");
+        // 解析失败回退白墨
+        assert_eq!(contrast_ink("rebeccapurple-ish"), "#ffffff");
     }
 
     #[test]

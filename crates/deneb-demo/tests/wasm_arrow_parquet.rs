@@ -122,6 +122,18 @@ fn test_wasm_render_arrow() {
         height: 600.0,
         title: Some("Arrow Test".to_string()),
         animation: None,
+        // v5 样式面 + 标注/布局面(缺省 = 主题默认,行为与扩展前一致)
+        series_style: Vec::new(),
+        reference_lines: Vec::new(),
+        axis_config: None,
+        value_labels: None,
+        bar_radius: None,
+        margin: None,
+        legend: None,
+        font_size: None,
+        live: None,
+        interpolate: None,
+        bar_mode: None,
     };
 
     let result = host.render(&arrow_data, "arrow", &spec).expect("render arrow failed");
@@ -149,6 +161,18 @@ fn test_wasm_render_parquet() {
         height: 600.0,
         title: Some("Parquet Test".to_string()),
         animation: None,
+        // v5 样式面 + 标注/布局面(缺省 = 主题默认,行为与扩展前一致)
+        series_style: Vec::new(),
+        reference_lines: Vec::new(),
+        axis_config: None,
+        value_labels: None,
+        bar_radius: None,
+        margin: None,
+        legend: None,
+        font_size: None,
+        live: None,
+        interpolate: None,
+        bar_mode: None,
     };
 
     let result = host.render(&parquet_data, "parquet", &spec).expect("render parquet failed");

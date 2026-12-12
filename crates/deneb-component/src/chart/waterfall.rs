@@ -77,7 +77,7 @@ impl WaterfallChart {
         let plot_area = &layout.plot_area;
 
         // 5. 构建 Scale
-        let (x_scale, y_scale) = Self::build_scales(&bars, plot_area)?;
+        let (x_scale, y_scale) = Self::build_scales(spec, &bars, plot_area)?;
 
         // 6. 生成渲染指令
         let mut layers = RenderLayers::new();
@@ -88,7 +88,7 @@ impl WaterfallChart {
 
         // 网格层
         if let Some(y_axis) = &layout.y_axis {
-            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(theme, &y_axis.tick_positions, plot_area));
+            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(spec, theme, &y_axis.tick_positions, plot_area));
         }
 
         // 数据层
@@ -199,6 +199,7 @@ impl WaterfallChart {
 
     /// 构建比例尺
     fn build_scales(
+        spec: &ChartSpec,
         bars: &[WaterfallBar],
         plot_area: &PlotArea,
     ) -> Result<(BandScale, LinearScale), ComponentError> {
@@ -232,6 +233,10 @@ impl WaterfallChart {
         // Y 轴必须包含 0
         min = min.min(0.0);
         max = max.max(0.0);
+        // v5 nice-domain 面：域上界策略单源（显式 axis.y.max / nice
+        // 档位 headroom——与布局轴刻度同一策略；waterfall 数据 max = 累计
+        // 运行峰值，含合计柱）
+        let max = crate::layout::resolve_y_domain_max(spec, max);
 
         let y_scale = LinearScale::new(
             min,
@@ -619,5 +624,75 @@ mod tests {
         assert!(result.layers.get_layer(LayerKind::Grid).is_some());
         assert!(result.layers.get_layer(LayerKind::Axis).is_some());
         assert!(result.layers.get_layer(LayerKind::Data).is_some());
+    }
+
+    // ---- waterfall y 域策略钉（scale 与布局刻度两侧同策略）----
+
+    fn wf_spec_with_y_axis(y_axis: Option<crate::spec::AxisStyle>) -> ChartSpec {
+        ChartSpec::builder()
+            .mark(Mark::Waterfall)
+            .encoding(
+                Encoding::new()
+                    .x(Field::nominal("category"))
+                    .y(Field::quantitative("value")),
+            )
+            .axis_config(crate::spec::AxisConfig {
+                x: None,
+                y: y_axis,
+                grid: None,
+            })
+            .width(400.0)
+            .height(300.0)
+            .build()
+            .unwrap()
+    }
+
+    fn wf_plot() -> PlotArea {
+        PlotArea { x: 50.0, y: 30.0, width: 300.0, height: 200.0 }
+    }
+
+    #[test]
+    fn test_waterfall_domain_policy_explicit_max_respected() {
+        // 显式 axis.y.max 优先（声明 < 数据 max = 截断语义）
+        let spec = wf_spec_with_y_axis(Some(crate::spec::AxisStyle {
+            max: Some(120.0),
+            ..Default::default()
+        }));
+        let bars = vec![WaterfallBar {
+            label: "A".to_string(),
+            value: 200.0,
+            baseline: 0.0,
+            is_total: false,
+        }];
+        let (_, y_scale) = WaterfallChart::build_scales(&spec, &bars, &wf_plot()).unwrap();
+        assert_eq!(y_scale.domain(), (0.0, 120.0));
+    }
+
+    #[test]
+    fn test_waterfall_domain_policy_default_nice_ladder() {
+        // 缺省 nice 开：累计运行峰值 580 → 档位上界 600
+        let spec = wf_spec_with_y_axis(None);
+        let bars = vec![WaterfallBar {
+            label: "Total".to_string(),
+            value: 580.0,
+            baseline: 0.0,
+            is_total: true,
+        }];
+        let (_, y_scale) = WaterfallChart::build_scales(&spec, &bars, &wf_plot()).unwrap();
+        assert_eq!(y_scale.domain(), (0.0, 600.0));
+    }
+
+    #[test]
+    fn test_waterfall_domain_policy_exact_tier_headroom_fallback() {
+        // 峰值恰在档位上（500）→ ×1.1 兜底 550
+        let spec = wf_spec_with_y_axis(None);
+        let bars = vec![WaterfallBar {
+            label: "Total".to_string(),
+            value: 500.0,
+            baseline: 0.0,
+            is_total: true,
+        }];
+        let (_, y_scale) = WaterfallChart::build_scales(&spec, &bars, &wf_plot()).unwrap();
+        assert!((y_scale.domain().1 - 550.0).abs() < 1e-9);
     }
 }
