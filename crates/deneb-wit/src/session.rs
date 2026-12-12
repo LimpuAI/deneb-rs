@@ -101,6 +101,7 @@ pub fn wit_theme_to_record(theme: WitTheme) -> ThemeRecord {
         label_font_size: theme.label_font_size,
         tick_font_size: theme.tick_font_size,
         margin: theme.margin,
+        grid_dash: theme.grid_dash,
     }
 }
 
@@ -202,14 +203,21 @@ impl ChartSession {
         Ok(())
     }
 
-    /// 更新数据(预解析表)— 入场重播,缓存全失效
+    /// 更新数据(预解析表)— 入场重播,缓存全失效。
+    ///
+    /// v5 `live` 例外:spec.live = true(实时模式)时**不重播入场**——
+    /// enter_done/interaction/dim 基线保持,缓存失效 + 稳态直切(下一次
+    /// render(t≥...) 直接以新数据出稳态几何;hit-regions 随缓存失效重取)。
+    /// 实时推送(10Hz 级)无入场闪跳;非 live 行为逐字节不变。
     pub fn set_table(&mut self, table: deneb_core::DataTable) -> Result<(), String> {
         self.table = table;
         self.rebuild_spec()?;
         self.invalidate_all();
-        self.enter_done = false;
-        self.interaction = InteractionState::default();
-        self.dim_baseline = 1.0;
+        if !self.spec.live {
+            self.enter_done = false;
+            self.interaction = InteractionState::default();
+            self.dim_baseline = 1.0;
+        }
         Ok(())
     }
 
@@ -402,7 +410,13 @@ impl ChartSession {
             alt_color: None,
         };
         if let Some(layer) = result.layers.iter_mut().find(|l| l.kind == "data") {
-            if let Some(cmd) = layer.commands.get_mut(peak_idx) {
+            // 命令身份锚定:v5 hatch 等附加指令会使位置索引漂移,按 id 找
+            // (rect 恒携带 id = 命中区/行索引;附加路径 id=None 不误中)
+            if let Some(cmd) = layer
+                .commands
+                .iter_mut()
+                .find(|c| c.id == Some(peak_idx as u32))
+            {
                 cmd.anims = vec![anim];
             }
         }
@@ -577,6 +591,17 @@ mod tests {
             height,
             title: Some("Test".to_string()),
             animation: None,
+            series_style: Vec::new(),
+            reference_lines: Vec::new(),
+            axis_config: None,
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: None,
+            interpolate: None,
+            bar_mode: None,
         }
     }
 
@@ -781,6 +806,7 @@ mod tests {
             label_font_size: 12.0,
             tick_font_size: 11.0,
             margin: (20.0, 20.0, 30.0, 40.0),
+            grid_dash: None,
         };
         let mut s = ChartSession::new(bar_spec(400.0, 300.0), Some(theme)).unwrap();
         s.update_data(b"category,value\nA,10\nB,20", "csv").unwrap();
@@ -805,6 +831,7 @@ mod tests {
             label_font_size: 12.0,
             tick_font_size: 11.0,
             margin: (20.0, 20.0, 30.0, 40.0),
+            grid_dash: None,
         };
         s.set_theme(theme2);
         let r2 = s.render(1.0).unwrap();
@@ -915,6 +942,17 @@ mod tests {
             height: 300.0,
             title: Some("Test".to_string()),
             animation: None,
+            series_style: Vec::new(),
+            reference_lines: Vec::new(),
+            axis_config: None,
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: None,
+            interpolate: None,
+            bar_mode: None,
         }
     }
 
@@ -1105,5 +1143,470 @@ mod tests {
             r.layers.iter().any(|l| l.commands.iter().any(|c| !c.anims.is_empty())),
             "single-series bar should carry peak-emphasis anim-desc"
         );
+    }
+
+    // ---- v5 样式面:会话端到端 ----
+
+    #[test]
+    fn test_v5_grid_dash_from_theme_reaches_grid_layer() {
+        let theme = WitTheme {
+            palette: vec!["#ff0000".to_string()],
+            background: "#ffffff".to_string(),
+            foreground: "#333333".to_string(),
+            grid: "#e0e0e0".to_string(),
+            axis: "#333333".to_string(),
+            title_color: "#333333".to_string(),
+            focus_color: None,
+            hover_color: None,
+            font_family: "TestFont".to_string(),
+            base_font_size: 14.0,
+            title_font_size: 18.0,
+            label_font_size: 12.0,
+            tick_font_size: 11.0,
+            margin: (20.0, 20.0, 30.0, 40.0),
+            grid_dash: Some(vec![6.0, 4.0]),
+        };
+        let mut s = ChartSession::new(bar_spec(400.0, 300.0), Some(theme)).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+        let grid = r.layers.iter().find(|l| l.kind == "grid").unwrap();
+        assert!(
+            !grid.commands.is_empty(),
+            "grid 层应有指令"
+        );
+        assert!(
+            grid.commands.iter().all(|c| c.dash.as_deref() == Some(&[6.0, 4.0][..])),
+            "主题 grid-dash 应传导至全部网格线"
+        );
+    }
+
+    #[test]
+    fn test_v5_series_style_and_reference_lines_end_to_end() {
+        let spec = WitChartSpec {
+            mark: "bar".to_string(),
+            x_field: "category".to_string(),
+            y_field: "value".to_string(),
+            color_field: None,
+            open_field: None,
+            high_field: None,
+            low_field: None,
+            close_field: None,
+            theta_field: None,
+            size_field: None,
+            width: 400.0,
+            height: 300.0,
+            title: None,
+            animation: Some(WitAnimationConfig { disable: true, ..Default::default() }),
+            series_style: vec![WitSeriesStyle {
+                field_value: "*".to_string(),
+                color: Some("#aa0000".to_string()),
+                stroke_width: None,
+                dash: None,
+                pattern: Some(WitFillPattern::Hatch),
+                fill_opacity: None,
+                pattern_cap: None,
+                point: None,
+                pattern_color: None,
+                pattern_spacing: None,
+            }],
+            reference_lines: vec![WitReferenceLine {
+                axis: WitReferenceAxis::Y,
+                value: WitReferenceValue::Number(15.0),
+                style: WitReferenceLineStyle::Dashed,
+                color: None,
+                label: Some("target".to_string()),
+            }],
+            axis_config: None,
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: None,
+            interpolate: None,
+            bar_mode: None,
+        };
+        let mut s = ChartSession::new(spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+
+        // 数据层:每柱 hatch path + 淡底 rect,id 锚定 rect
+        let data = r.layers.iter().find(|l| l.kind == "data").unwrap();
+        let hatch_paths = data.commands.iter().filter(|c| c.cmd_type == "path").count();
+        let rects = data.commands.iter().filter(|c| c.cmd_type == "rect").count();
+        assert_eq!(hatch_paths, 3, "每柱一条 hatch path");
+        assert_eq!(rects, 3, "每柱一个淡底 rect");
+        assert!(
+            data.commands.iter().all(|c| c.id.is_some() == (c.cmd_type == "rect")),
+            "命令身份只锚定 rect(id = 命中区索引),hatch path id=None"
+        );
+
+        // Annotation 层:dashed 参考线 + label
+        let annotation = r.layers.iter().find(|l| l.kind == "annotation").unwrap();
+        assert_eq!(annotation.commands.len(), 2, "横线 + label");
+        assert!(annotation.commands.iter().any(|c| c.dash.as_deref() == Some(&[6.0, 4.0][..])));
+
+        // hit-regions 只含柱体(参考线非交互件)
+        assert_eq!(s.hit_regions().len(), 3);
+    }
+
+    #[test]
+    fn test_v5_axis_config_y_right_and_format() {
+        let spec = WitChartSpec {
+            mark: "bar".to_string(),
+            x_field: "category".to_string(),
+            y_field: "value".to_string(),
+            color_field: None,
+            open_field: None,
+            high_field: None,
+            low_field: None,
+            close_field: None,
+            theta_field: None,
+            size_field: None,
+            width: 400.0,
+            height: 300.0,
+            title: None,
+            animation: Some(WitAnimationConfig { disable: true, ..Default::default() }),
+            series_style: Vec::new(),
+            reference_lines: Vec::new(),
+            axis_config: Some(WitAxisConfig {
+                x: None,
+                y: Some(WitAxisStyle {
+                    show: None,
+                    position: Some(WitAxisPosition::Right),
+                    format: Some("{} KPA".to_string()),
+                    max: None,
+                    nice: None,
+                    number_format: None,
+                    title: None,
+                    band_padding: None,
+                    values: None,
+                    group_padding: None,
+                }),
+                grid: None,
+            }),
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: None,
+            interpolate: None,
+            bar_mode: None,
+        };
+        let mut s = ChartSession::new(spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20", "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+
+        // 右轴:轴标签出现在 plot 右缘附近(x > 宽度中点),模板后缀生效
+        let axis = r.layers.iter().find(|l| l.kind == "axis").unwrap();
+        let labels: Vec<&WitDrawCmd> = axis
+            .commands
+            .iter()
+            .filter(|c| c.text_content.as_deref().map(|t| t.ends_with(" KPA")).unwrap_or(false))
+            .collect();
+        assert!(!labels.is_empty(), "format 模板应生效");
+        assert!(
+            labels.iter().all(|c| c.params[0] > 200.0),
+            "右轴标签在右半区: {:?}",
+            labels.iter().map(|c| c.params[0]).collect::<Vec<_>>()
+        );
+    }
+
+    // ---- v5 标注/布局面 ----
+
+    #[test]
+    fn test_v5_value_labels_bubble_in_annotation_not_hit_regions() {
+        let mut spec = bar_spec(400.0, 300.0);
+        spec.animation = Some(WitAnimationConfig { disable: true, ..Default::default() });
+        spec.value_labels = Some(WitValueLabelsConfig {
+            bubble: true,
+            color: Some("#aa0000".to_string()),
+            format: Some("${}".to_string()),
+            font_size: Some(11.0),
+            padding: None,
+            only: None,
+        });
+        let mut s = ChartSession::new(spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+
+        // Annotation 层:每柱 气泡 rect + 文字(共 6 条)
+        let annotation = r.layers.iter().find(|l| l.kind == "annotation").unwrap();
+        let rects = annotation.commands.iter().filter(|c| c.cmd_type == "rect").count();
+        let texts: Vec<&WitDrawCmd> = annotation
+            .commands
+            .iter()
+            .filter(|c| c.cmd_type == "text")
+            .collect();
+        assert_eq!(rects, 3, "每柱一个气泡底");
+        assert_eq!(texts.len(), 3, "每柱一条数值标注");
+        assert!(texts.iter().all(|c| matches!(
+            c.text_content.as_deref(),
+            Some("$10") | Some("$20") | Some("$15")
+        )),
+        "format 模板应生效: {:?}",
+        texts.iter().map(|c| c.text_content.clone()).collect::<Vec<_>>());
+        // 气泡命令不携带命令身份(非交互件)
+        assert!(annotation.commands.iter().all(|c| c.id.is_none()));
+        // hit-regions 只含柱体(标注不入命中区)
+        assert_eq!(s.hit_regions().len(), 3);
+    }
+
+    #[test]
+    fn test_v5_bar_radius_override() {
+        let mut spec = bar_spec(400.0, 300.0);
+        spec.animation = Some(WitAnimationConfig { disable: true, ..Default::default() });
+        spec.bar_radius = Some(9.0);
+        let mut s = ChartSession::new(spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+        let data = r.layers.iter().find(|l| l.kind == "data").unwrap();
+        let radii: Vec<f64> = data
+            .commands
+            .iter()
+            .filter(|c| c.cmd_type == "rect")
+            .filter_map(|c| c.corner_radius)
+            .collect();
+        assert_eq!(radii.len(), 3);
+        assert!(radii.iter().all(|r| (*r - 9.0).abs() < 1e-9), "柱圆角覆盖生效: {:?}", radii);
+    }
+
+    #[test]
+    fn test_v5_margin_override_shrinks_plot_area() {
+        let mut spec = bar_spec(400.0, 300.0);
+        spec.animation = Some(WitAnimationConfig { disable: true, ..Default::default() });
+        spec.margin = Some((2.0, 2.0, 2.0, 2.0));
+        let mut s = ChartSession::new(spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+        let data = r.layers.iter().find(|l| l.kind == "data").unwrap();
+        // 主题默认 margin.left = 50 → 覆盖 2 后 plot 左缘 ≈ 2(band scale
+        // 内部留 ~20px 类目内边距,首柱起点 ≈ 22);默认 margin 下首柱 ≥ 60
+        let min_x = data
+            .commands
+            .iter()
+            .filter(|c| c.cmd_type == "rect")
+            .map(|c| c.params[0])
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            min_x < 32.0,
+            "极小 margin 不被主题默认吃掉: first bar x = {min_x}"
+        );
+    }
+
+    #[test]
+    fn test_v5_font_size_override_reaches_axis_labels() {
+        let mut spec = bar_spec(400.0, 300.0);
+        spec.animation = Some(WitAnimationConfig { disable: true, ..Default::default() });
+        spec.font_size = Some(7.0);
+        let mut s = ChartSession::new(spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+        let axis = r.layers.iter().find(|l| l.kind == "axis").unwrap();
+        let tick_fonts: Vec<f64> = axis
+            .commands
+            .iter()
+            .filter(|c| c.cmd_type == "text")
+            .map(|c| c.params[2])
+            .collect();
+        assert!(!tick_fonts.is_empty());
+        assert!(
+            tick_fonts.iter().all(|f| (*f - 7.0).abs() < 1e-9),
+            "轴刻度字号覆盖生效: {:?}",
+            tick_fonts
+        );
+    }
+
+    #[test]
+    fn test_v5_live_update_data_does_not_replay_enter() {
+        let mut spec = bar_spec(400.0, 300.0);
+        spec.live = Some(true);
+        let mut s = ChartSession::new(spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        s.render(1.0).unwrap(); // 入场完成 → 稳态
+
+        // 实时推送:同类别同值域只换数值(静态层逐字节不变 → dirty=false)
+        s.update_data(b"category,value\nA,5\nB,20\nC,12", "csv").unwrap();
+        let mid = s.render(0.2).unwrap();
+        let full = s.render(1.0).unwrap();
+
+        let layer_height = |r: &WitRenderResult| -> f64 {
+            r.layers
+                .iter()
+                .find(|l| l.kind == "data")
+                .unwrap()
+                .commands
+                .iter()
+                .map(|c| c.params[3])
+                .sum()
+        };
+        assert!(
+            (layer_height(&mid) - layer_height(&full)).abs() < 1e-6,
+            "live 更新不重播入场:t=0.2 即稳态几何 ({} vs {})",
+            layer_height(&mid),
+            layer_height(&full)
+        );
+        // 静态层未变化 → dirty=false(无 grid/axis/title 淡入重放)
+        for l in &mid.layers {
+            if matches!(l.kind.as_str(), "grid" | "axis" | "title" | "background") {
+                assert!(!l.dirty, "{} live 更新不应翻脏", l.kind);
+            }
+        }
+        // 命中区随新数值刷新(行数不变)
+        assert_eq!(s.hit_regions().len(), 3);
+    }
+
+    #[test]
+    fn test_v5_grid_show_false_hides_grid_layer() {
+        let mut spec = bar_spec(400.0, 300.0);
+        spec.animation = Some(WitAnimationConfig { disable: true, ..Default::default() });
+        spec.axis_config = Some(WitAxisConfig {
+            x: None,
+            y: None,
+            grid: Some(WitGridStyle { show: Some(false), ..Default::default() }),
+        });
+        let mut s = ChartSession::new(spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+        let grid = r.layers.iter().find(|l| l.kind == "grid").unwrap();
+        assert!(
+            grid.commands.is_empty(),
+            "grid.show=false 应全隐网格线"
+        );
+        // 轴件照常(显隐独立)
+        let axis = r.layers.iter().find(|l| l.kind == "axis").unwrap();
+        assert!(!axis.commands.is_empty());
+    }
+
+    /// 每轴网格词表(grid-style.x/y):轴显式声明恒胜全局 show——
+    /// `show:false + y:true` = 只留 y 横线(参考「只留水平网格」场景面的
+    /// 正道表达);x:true + y:false = 只留竖线(line 双向图)。
+    #[test]
+    fn test_grid_per_axis_visibility_matrix() {
+        let data = b"category,value\nA,10\nB,20\nC,15";
+        let spec_with_grid = |grid: WitGridStyle| {
+            let mut spec = bar_spec(400.0, 300.0);
+            spec.animation = Some(WitAnimationConfig { disable: true, ..Default::default() });
+            spec.axis_config = Some(WitAxisConfig { x: None, y: None, grid: Some(grid) });
+            let mut s = ChartSession::new(spec, None).unwrap();
+            s.update_data(data, "csv").unwrap();
+            s.render(1.0).unwrap()
+        };
+        // path params 编码:[0, x, y, 1, x, y](MoveTo+LineTo;lib.rs 逐段拼接)。
+        let lines_of = |r: &crate::wit_types::WitRenderResult| -> Vec<(f64, f64, f64, f64)> {
+            r.layers
+                .iter()
+                .find(|l| l.kind == "grid")
+                .unwrap()
+                .commands
+                .iter()
+                .filter_map(|c| {
+                    if c.cmd_type != "path" || c.params.len() != 6 {
+                        return None;
+                    }
+                    let p = &c.params;
+                    let (x0, y0, x1, y1) = (p[1], p[2], p[4], p[5]);
+                    Some((x0, y0, x1, y1))
+                })
+                .collect()
+        };
+        let count_h = |r: &crate::wit_types::WitRenderResult| {
+            lines_of(r).iter().filter(|(_, y0, _, y1)| y0 == y1).count()
+        };
+        let count_v = |r: &crate::wit_types::WitRenderResult| {
+            lines_of(r).iter().filter(|(x0, _, x1, _)| x0 == x1).count()
+        };
+
+        // 基线:缺省(bar 直角图)只有 y 横线、零竖线。
+        let base = spec_with_grid(WitGridStyle::default());
+        assert!(count_h(&base) > 0, "缺省网格必有 y 横线");
+        assert_eq!(count_v(&base), 0, "bar 缺省无 x 竖线");
+
+        // show:false + y:true → 只留 y 横线(全局关、y 轴声明恒胜)。
+        let keep_y = spec_with_grid(WitGridStyle {
+            show: Some(false),
+            y: Some(true),
+            ..Default::default()
+        });
+        assert!(count_h(&keep_y) > 0, "y 轴显式 true 必须胜全局 false");
+        // show:false 全关(对照——轴未声明随全局)。
+        let all_off = spec_with_grid(WitGridStyle { show: Some(false), ..Default::default() });
+        assert_eq!(count_h(&all_off), 0, "全局 false 且轴未声明 = 全隐横线");
+
+        // line 双向图:x:true + y:false = 只留竖线(x 轴声明胜全局缺省档)。
+        let mut line_spec = bar_spec(400.0, 300.0);
+        line_spec.mark = "line".to_string();
+        line_spec.x_field = "value".to_string();
+        line_spec.title = Some("line".to_string());
+        line_spec.animation = Some(WitAnimationConfig { disable: true, ..Default::default() });
+        line_spec.axis_config = Some(WitAxisConfig {
+            x: None,
+            y: None,
+            grid: Some(WitGridStyle { x: Some(true), y: Some(false), ..Default::default() }),
+        });
+        let mut s = ChartSession::new(line_spec, None).unwrap();
+        s.update_data(b"category,value\nA,10\nB,20\nC,15", "csv").unwrap();
+        let line_r = s.render(1.0).unwrap();
+        assert!(count_v(&line_r) > 0, "x 轴网格竖线必须在场");
+        assert_eq!(count_h(&line_r), 0, "y:false 必须隐横线");
+    }
+
+    #[test]
+    fn test_v5_legend_override_matrix() {
+        // legend: Some(false) → 多系列也恒隐;Some(true) → 单系列恒显(line 消费)
+        let data = b"x,value,series\n0,10,X\n0,15,Y\n1,20,X\n1,25,Y";
+        let base = |legend: Option<bool>| WitChartSpec {
+            mark: "line".to_string(),
+            x_field: "x".to_string(),
+            y_field: "value".to_string(),
+            color_field: Some("series".to_string()),
+            open_field: None,
+            high_field: None,
+            low_field: None,
+            close_field: None,
+            theta_field: None,
+            size_field: None,
+            width: 400.0,
+            height: 300.0,
+            title: None,
+            animation: Some(WitAnimationConfig { disable: true, ..Default::default() }),
+            series_style: Vec::new(),
+            reference_lines: Vec::new(),
+            axis_config: None,
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend,
+            font_size: None,
+            live: None,
+            interpolate: None,
+            bar_mode: None,
+        };
+
+        let mut s = ChartSession::new(base(Some(false)), None).unwrap();
+        s.update_data(data, "csv").unwrap();
+        let r = s.render(1.0).unwrap();
+        assert!(
+            !r.layers.iter().any(|l| l.kind == "legend" && !l.commands.is_empty()),
+            "legend=Some(false) 恒隐"
+        );
+
+        let mut single = base(None);
+        single.color_field = None;
+        single.legend = Some(true);
+        let mut s2 = ChartSession::new(single, None).unwrap();
+        s2.update_data(b"x,value\n0,10\n1,20", "csv").unwrap();
+        let r2 = s2.render(1.0).unwrap();
+        assert!(
+            r2.layers.iter().any(|l| l.kind == "legend" && !l.commands.is_empty()),
+            "legend=Some(true) 单系列恒显"
+        );
+
+        // 缺省(None):多系列自动显示(既有语义回归)
+        let mut s3 = ChartSession::new(base(None), None).unwrap();
+        s3.update_data(data, "csv").unwrap();
+        let r3 = s3.render(1.0).unwrap();
+        assert!(r3.layers.iter().any(|l| l.kind == "legend" && !l.commands.is_empty()));
     }
 }

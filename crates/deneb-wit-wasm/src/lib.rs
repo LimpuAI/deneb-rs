@@ -8,7 +8,7 @@
 //! Arrow/Parquet 解析通过导入 limpuai:data 解析器组件实现委托。
 
 wit_bindgen::generate!({
-    world: "deneb:viz/deneb-viz@4.0.0",
+    world: "deneb:viz/deneb-viz@5.0.0",
     path: "../deneb-wit/wit",
     generate_all,
 });
@@ -91,6 +91,17 @@ impl GuestChart for ChartResource {
                     height: 1.0,
                     title: None,
                     animation: None,
+                    series_style: Vec::new(),
+                    reference_lines: Vec::new(),
+                    axis_config: None,
+                    value_labels: None,
+                    bar_radius: None,
+                    margin: None,
+                    legend: None,
+                    font_size: None,
+                    live: None,
+                    interpolate: None,
+                    bar_mode: None,
                 };
                 match ChartSession::new(fallback, None) {
                     Ok(session) => Self { session: std::cell::RefCell::new(session) },

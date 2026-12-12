@@ -1,10 +1,10 @@
-use crate::layout::{compute_layout, PlotArea};
-use crate::spec::ChartSpec;
-use crate::theme::Theme;
 use crate::chart::ChartOutput;
 use crate::error::ComponentError;
-use deneb_core::*;
+use crate::layout::{compute_layout, PlotArea};
+use crate::spec::ChartSpec;
+use crate::theme::{DefaultTheme, Theme};
 use deneb_core::algorithm::lttb;
+use deneb_core::*;
 use std::collections::HashMap;
 
 /// Scale wrapper enum for dynamic dispatch
@@ -81,11 +81,31 @@ impl AreaChart {
         // 6. 为每个系列生成面积路径
         let palette = theme.palette(stacked_series.len().max(1));
         let mut area_commands = Vec::new();
+        let mut legend_colors = Vec::new();
         let mut all_hit_regions = Vec::new();
 
         for (series_idx, stacked_data) in stacked_series.iter().enumerate() {
-            let color = palette.get(series_idx % palette.len())
-                .unwrap_or(&palette[0]);
+            let palette_color = palette
+                .get(series_idx % palette.len())
+                .unwrap_or(&palette[0])
+                .clone();
+            // v5 per-series 样式覆盖(color encoding 字段值匹配,"*" 通配)
+            let series_key = series.get(series_idx).and_then(|(k, _)| k.clone());
+            let style = spec.series_style_for(series_key.as_deref());
+            let color = style
+                .and_then(|s| s.color.clone())
+                .unwrap_or_else(|| palette_color.clone());
+            let stroke_width = style
+                .and_then(|s| s.stroke_width)
+                .unwrap_or_else(|| theme.default_stroke_width());
+            let dash = style.and_then(|s| s.dash.clone());
+            // v5 fill-opacity:面积填充不透明度(0-1 钳制),渐变顶停止
+            // 色与单点矩形按其缩放;描边不受影响
+            let fill_opacity = style
+                .and_then(|s| s.fill_opacity)
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+            legend_colors.push(color.clone());
 
             // 映射数据到像素坐标
             let points = Self::map_data_to_points(
@@ -108,13 +128,16 @@ impl AreaChart {
                 points.clone()
             };
 
-            // 生成面积路径
+            // 生成面积路径(v5 interpolate 面:上边界与 line 同单源插值器)
             let baseline = y_scale.map(0.0); // Y 轴的 0 值位置
             let area_cmd = Self::generate_area_path(
                 &downsampled_points,
                 baseline,
-                color,
-                theme.default_stroke_width(),
+                &color,
+                stroke_width,
+                dash,
+                fill_opacity,
+                spec.interpolate.unwrap_or(crate::spec::Interpolate::Linear),
             );
             area_commands.push(area_cmd);
 
@@ -126,19 +149,64 @@ impl AreaChart {
                 &stacked_data.indices,
                 data,
             );
+            let hit_base = all_hit_regions.len();
             all_hit_regions.extend(hit_regions);
+
+            // v5 series.point 强制开(顶点标记,与 line 同形 r2.5 白边圆):
+            // area 缺省不画标记(None/false = 既有行为零漂移),显式 true
+            // 才画 — line/area 同享开关面。命令身份 = hit-region 全局索引
+            // (宿主 per-point hover 采样键,与 line 同构)
+            if style.and_then(|s| s.point) == Some(true) {
+                let white = theme.background_color().to_string();
+                for (i, &(x, y)) in points.iter().enumerate() {
+                    area_commands.push(DrawCmd::Circle {
+                        cx: x,
+                        cy: y,
+                        r: 2.5,
+                        fill: Some(FillStyle::Color(color.to_string())),
+                        stroke: Some(StrokeStyle::WithWidth {
+                            color: white.clone(),
+                            width: 1.0,
+                        }),
+                        id: Some((hit_base + i) as u32),
+                    });
+                }
+            }
         }
 
-        // 7. 生成轴指令（grid + axis layers）
-        let (grid_commands, axis_commands) = super::shared::render_cartesian_grid_and_axes(
-            &layout,
+        // 7. 参考线(v5 样式面)— Annotation 层,非交互件不入 hit-regions
+        let x_max = spec
+            .encoding
+            .x
+            .as_ref()
+            .and_then(|f| data.get_column(&f.name))
+            .and_then(|col| Self::get_numeric_range(col).ok())
+            .map(|(_, max)| max);
+        let y_max = spec
+            .encoding
+            .y
+            .as_ref()
+            .and_then(|f| data.get_column(&f.name))
+            .and_then(|col| Self::get_numeric_range(col).ok())
+            .map(|(_, max)| max);
+        let annotation_commands = super::shared::render_reference_lines(
+            spec,
             theme,
+            &layout.plot_area,
+            x_max,
+            y_max,
+            |v| x_scale.map(v),
+            |v| y_scale.map(v),
         );
 
-        // 8. 生成背景指令
+        // 8. 生成轴指令（grid + axis layers）
+        let (grid_commands, axis_commands) =
+            super::shared::render_cartesian_grid_and_axes(spec, &layout, theme);
+
+        // 9. 生成背景指令
         let background_commands = super::shared::render_background(spec, theme);
 
-        // 9. 组装 RenderLayers
+        // 10. 组装 RenderLayers
         let mut layers = RenderLayers::new();
 
         // Background 层
@@ -150,28 +218,32 @@ impl AreaChart {
         // Axis 层
         layers.update_layer(LayerKind::Axis, axis_commands);
 
+        // Annotation 层(参考线)
+        layers.update_layer(LayerKind::Annotation, annotation_commands);
+
         // Data 层
         let data_output = RenderOutput::from_commands(area_commands);
         layers.update_layer(LayerKind::Data, data_output);
 
         // Title 层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &layout.plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &layout.plot_area),
+            );
         }
 
-        // Legend 层(多系列;T26)— 标签来自 color encoding 分组键
-        if stacked_series.len() >= 2 {
+        // Legend 层(多系列;T26;v5 per-series 颜色覆盖同步进图例)— 标签来自 color encoding 分组键
+        if spec.legend_visible(stacked_series.len()) {
             let labels: Vec<String> = series
                 .iter()
                 .map(|(k, _)| k.clone().unwrap_or_default())
                 .take(stacked_series.len())
                 .collect();
-            let colors: Vec<String> = (0..stacked_series.len())
-                .map(|i| palette.get(i % palette.len()).unwrap_or(&palette[0]).clone())
-                .collect();
+            let colors = legend_colors;
             layers.update_layer(
                 LayerKind::Legend,
-                super::shared::render_legend(theme, &labels, &colors, &layout.plot_area),
+                super::shared::render_legend(spec, theme, &labels, &colors, &layout.plot_area),
             );
         }
 
@@ -241,26 +313,34 @@ impl AreaChart {
         plot_area: &PlotArea,
         data: &DataTable,
     ) -> Result<NumericScale, ComponentError> {
-        let x_field = spec.encoding.x.as_ref()
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.x is required".to_string(),
             })?;
 
-        let column = data.get_column(&x_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", x_field.name),
-            })?;
+        let column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", x_field.name),
+                })?;
 
         let (min, max) = Self::get_numeric_range(column)?;
 
         let range = (plot_area.x, plot_area.x + plot_area.width);
 
         let scale: NumericScale = match x_field.data_type {
-            DataType::Quantitative => NumericScale::Linear(LinearScale::new(min, max, range.0, range.1)),
+            DataType::Quantitative => {
+                NumericScale::Linear(LinearScale::new(min, max, range.0, range.1))
+            }
             DataType::Temporal => NumericScale::Time(TimeScale::new(min, max, range.0, range.1)),
-            _ => return Err(ComponentError::InvalidConfig {
-                reason: format!("x axis does not support {:?} type", x_field.data_type),
-            }),
+            _ => {
+                return Err(ComponentError::InvalidConfig {
+                    reason: format!("x axis does not support {:?} type", x_field.data_type),
+                })
+            }
         };
 
         Ok(scale)
@@ -272,19 +352,35 @@ impl AreaChart {
         plot_area: &PlotArea,
         data: &DataTable,
     ) -> Result<LinearScale, ComponentError> {
-        let y_field = spec.encoding.y.as_ref()
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.y is required".to_string(),
             })?;
 
-        let column = data.get_column(&y_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", y_field.name),
-            })?;
+        let column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", y_field.name),
+                })?;
 
         let (min, max) = Self::get_numeric_range(column)?;
 
         let range = (plot_area.y + plot_area.height, plot_area.y); // Y 轴翻转
+
+        // 面积是长度编码 mark——填充路径闭合到 0 基线
+        // （render 以 y_scale.map(0.0) 为 baseline，命中区同基线），域必须
+        // 包含 0（vega-lite area scale.zero 缺省语义，与 bar 同构钳制）。
+        // 缺省钳制缺失的后果：数据全正时
+        // map(0.0) 沿线性外推出绘图区数百~数千像素，面积/命中区越出
+        // 会话框铺到 stage（line 无填充不外推、bar 已钳 0 故二者不受
+        // 影响仅 area）；344×52 wrapper 下基线落到负 y。
+        let min = min.min(0.0);
+        let max = max.max(0.0);
+        // v5 nice-domain 面：域上界策略单源（与布局轴刻度同策略）
+        let max = crate::layout::resolve_y_domain_max(spec, max);
 
         Ok(LinearScale::new(min, max, range.0, range.1))
     }
@@ -331,13 +427,11 @@ impl AreaChart {
 
             // 排序：按 key 的字母顺序
             let mut sorted_groups: Vec<_> = groups.into_iter().collect();
-            sorted_groups.sort_by(|a, b| {
-                match (a.0.as_ref(), b.0.as_ref()) {
-                    (Some(ka), Some(kb)) => ka.cmp(kb),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                }
+            sorted_groups.sort_by(|a, b| match (a.0.as_ref(), b.0.as_ref()) {
+                (Some(ka), Some(kb)) => ka.cmp(kb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
             });
 
             sorted_groups
@@ -357,12 +451,16 @@ impl AreaChart {
     ) -> Vec<StackedSeries> {
         if series.len() <= 1 {
             // 单系列，不需要堆叠
-            return series.iter().map(|(_, indices)| StackedSeries {
-                indices: indices.clone(),
-                y_values: indices.iter().map(|&i| {
-                    Self::get_y_value(i, data, spec)
-                }).collect(),
-            }).collect();
+            return series
+                .iter()
+                .map(|(_, indices)| StackedSeries {
+                    indices: indices.clone(),
+                    y_values: indices
+                        .iter()
+                        .map(|&i| Self::get_y_value(i, data, spec))
+                        .collect(),
+                })
+                .collect();
         }
 
         // 多系列，计算堆叠
@@ -372,24 +470,29 @@ impl AreaChart {
         // 初始化累积值
         let mut accumulated: Vec<f64> = vec![0.0; data.row_count()];
 
-        series.iter().map(|(_, indices)| {
-            let mut stacked_y = Vec::new();
+        series
+            .iter()
+            .map(|(_, indices)| {
+                let mut stacked_y = Vec::new();
 
-            for &i in indices {
-                let y_value = y_column.values.get(i)
-                    .and_then(|v| v.as_numeric())
-                    .unwrap_or(0.0);
+                for &i in indices {
+                    let y_value = y_column
+                        .values
+                        .get(i)
+                        .and_then(|v| v.as_numeric())
+                        .unwrap_or(0.0);
 
-                let stacked = accumulated[i] + y_value;
-                accumulated[i] = stacked;
-                stacked_y.push(stacked);
-            }
+                    let stacked = accumulated[i] + y_value;
+                    accumulated[i] = stacked;
+                    stacked_y.push(stacked);
+                }
 
-            StackedSeries {
-                indices: indices.clone(),
-                y_values: stacked_y,
-            }
-        }).collect()
+                StackedSeries {
+                    indices: indices.clone(),
+                    y_values: stacked_y,
+                }
+            })
+            .collect()
     }
 
     /// 获取指定行的 y 值
@@ -415,31 +518,39 @@ impl AreaChart {
         y_scale: &LinearScale,
         spec: &ChartSpec,
     ) -> Result<Vec<(f64, f64)>, ComponentError> {
-        let x_field = spec.encoding.x.as_ref()
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.x is required".to_string(),
             })?;
 
-        let x_column = data.get_column(&x_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", x_field.name),
-            })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", x_field.name),
+                })?;
 
         let mut points = Vec::new();
 
         for (idx, &i) in row_indices.iter().enumerate() {
-            let x_value = x_column.values.get(i)
+            let x_value = x_column
+                .values
+                .get(i)
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("row index {} out of bounds", i),
                 })?;
 
-            let x_num = x_value.as_numeric()
+            let x_num = x_value
+                .as_numeric()
                 .or_else(|| x_value.as_timestamp())
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("x value at row {} is not numeric", i),
                 })?;
 
-            let y_num = y_values.get(idx)
+            let y_num = y_values
+                .get(idx)
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("y value at index {} out of bounds", idx),
                 })?;
@@ -454,11 +565,19 @@ impl AreaChart {
     }
 
     /// 生成面积路径
+    ///
+    /// 填充为垂直线性渐变（v5 样式面：系列色 → 透明，自面积顶到基线衰减；
+    /// 参考 heatmap 的 `FillStyle::Gradient` 既有通路），描边为系列色实线。
+    /// `fill_opacity`（v5）：面积填充不透明度乘子（0-1；渐变顶停止
+    /// 色与其相乘，1.0 = 缺省渐变形态逐字节不变）。
     fn generate_area_path(
         points: &[(f64, f64)],
         baseline: f64,
         color: &str,
         stroke_width: f64,
+        dash: Option<Vec<f64>>,
+        fill_opacity: f64,
+        method: crate::spec::Interpolate,
     ) -> DrawCmd {
         if points.is_empty() {
             // 空路径
@@ -469,7 +588,7 @@ impl AreaChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-};
+            };
         }
 
         if points.len() == 1 {
@@ -481,22 +600,20 @@ impl AreaChart {
                 y: y - width / 2.0,
                 width,
                 height: width,
-                fill: Some(FillStyle::Color(color.to_string())),
+                fill: Some(FillStyle::Color(if fill_opacity < 1.0 {
+                    deneb_core::color::with_alpha(color, fill_opacity)
+                } else {
+                    color.to_string()
+                })),
                 stroke: None,
                 corner_radius: None,
                 corner_radii: None,
                 id: None,
-};
+            };
         }
 
-        // 生成面积路径：上边界（数据点）→ 右下角基线 → 左下角基线 → 闭合
-        let mut segments = Vec::new();
-
-        // 上边界
-        segments.push(PathSegment::MoveTo(points[0].0, points[0].1));
-        for &(x, y) in &points[1..] {
-            segments.push(PathSegment::LineTo(x, y));
-        }
+        // 生成面积路径：上边界（插值器投影）→ 右下角基线 → 左下角基线 → 闭合
+        let mut segments = super::interpolate::interpolate_segments(points, method);
 
         // 右下角基线
         let last_x = points.last().unwrap().0;
@@ -509,17 +626,32 @@ impl AreaChart {
         // 闭合
         segments.push(PathSegment::Close);
 
-        // 生成半透明填充颜色
-        let fill_color = Self::add_alpha(color, 0.3);
+        // 垂直渐变填充:面积顶(数据最小 y 像素)→ 基线,系列色 α(0.35×fill_opacity) → 全透明
+        let top_y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let gradient = Gradient {
+            kind: GradientKind::Linear {
+                x0: first_x,
+                y0: top_y,
+                x1: first_x,
+                y1: baseline,
+            },
+            stops: vec![
+                GradientStop::new(0.0, Self::add_alpha(color, 0.35 * fill_opacity)),
+                GradientStop::new(1.0, Self::add_alpha(color, 0.0)),
+            ],
+        };
 
         DrawCmd::Path {
             segments,
-            fill: Some(FillStyle::Color(fill_color)),
-            stroke: Some(StrokeStyle::Color(color.to_string())),
-            dash: None,
+            fill: Some(FillStyle::Gradient(gradient)),
+            stroke: Some(StrokeStyle::WithWidth {
+                color: color.to_string(),
+                width: stroke_width,
+            }),
+            dash,
             line_cap: None,
             id: None,
-}
+        }
     }
 
     /// 为颜色添加 alpha 通道
@@ -539,6 +671,23 @@ impl AreaChart {
         }
     }
 
+    #[cfg(test)]
+    /// 构造垂直渐变停止点(测试断言消费)
+    fn gradient_stops_of(cmd: &DrawCmd) -> Option<Vec<(f64, String)>> {
+        match cmd {
+            DrawCmd::Path {
+                fill: Some(FillStyle::Gradient(g)),
+                ..
+            } => Some(
+                g.stops
+                    .iter()
+                    .map(|s| (s.offset, s.color.clone()))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
     /// 生成命中测试区域
     fn generate_hit_regions(
         points: &[(f64, f64)],
@@ -551,7 +700,8 @@ impl AreaChart {
 
         for ((x, y), &row_idx) in points.iter().zip(row_indices.iter()) {
             // 获取该行的数据值
-            let row_data: Vec<FieldValue> = data.columns
+            let row_data: Vec<FieldValue> = data
+                .columns
                 .iter()
                 .filter_map(|col| col.values.get(row_idx).cloned())
                 .collect();
@@ -583,20 +733,28 @@ mod tests {
 
     fn create_test_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(2.0),
-                FieldValue::Numeric(3.0),
-                FieldValue::Numeric(4.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(15.0),
-                FieldValue::Numeric(25.0),
-                FieldValue::Numeric(30.0),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(2.0),
+                    FieldValue::Numeric(3.0),
+                    FieldValue::Numeric(4.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(25.0),
+                    FieldValue::Numeric(30.0),
+                ],
+            ),
         ])
     }
 
@@ -648,8 +806,18 @@ mod tests {
         let output = result.unwrap();
 
         // 验证只有背景层
-        assert!(!output.layers.get_layer(LayerKind::Background).unwrap().commands.is_empty());
-        assert!(output.layers.get_layer(LayerKind::Data).unwrap().commands.is_empty());
+        assert!(!output
+            .layers
+            .get_layer(LayerKind::Background)
+            .unwrap()
+            .commands
+            .is_empty());
+        assert!(output
+            .layers
+            .get_layer(LayerKind::Data)
+            .unwrap()
+            .commands
+            .is_empty());
         assert!(output.hit_regions.is_empty());
     }
 
@@ -677,6 +845,118 @@ mod tests {
         }
     }
 
+    // ---- 面积基线域含 0（数据全正时 map(0.0) 不得外推出绘图区）----
+
+    /// 全正数据（min > 0）：y 域必须钳到含 0，基线落在
+    /// 绘图区底缘而非线性外推越界。修复前 344×52 下基线落到负 y
+    /// （fill/命中区越出会话框铺满 stage）。
+    #[test]
+    fn test_area_domain_includes_zero_for_all_positive_data() {
+        let spec = ChartSpec::builder()
+            .mark(Mark::Area)
+            .encoding(
+                Encoding::new()
+                    .x(crate::spec::Field::quantitative("x"))
+                    .y(crate::spec::Field::quantitative("y")),
+            )
+            .width(344.0)
+            .height(52.0)
+            .build()
+            .unwrap();
+        let theme = crate::theme::DefaultTheme;
+        let data = DataTable::with_columns(vec![
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(2.0),
+                    FieldValue::Numeric(3.0),
+                    FieldValue::Numeric(4.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(480.0),
+                    FieldValue::Numeric(530.0),
+                    FieldValue::Numeric(505.0),
+                    FieldValue::Numeric(520.0),
+                ],
+            ),
+        ]);
+
+        let y_scale =
+            AreaChart::build_y_scale(&spec, &layout_plot(&spec, &theme, &data), &data).unwrap();
+        let (dom_min, dom_max) = y_scale.domain();
+        assert_eq!(dom_min, 0.0, "全正数据域必须含 0,否则基线外推越界");
+        // nice 档位上界:530 → 600(nice_step(106)=100)
+        assert_eq!(dom_max, 600.0);
+
+        // 端到端几何钉:344×52 下整条面积路径(含基线闭合段)不越出会话框
+        let output = AreaChart::render(&spec, &theme, &data).unwrap();
+        let data_layer = output.layers.get_layer(LayerKind::Data).unwrap();
+        assert!(!data_layer.commands.is_empty());
+        for cmd in &data_layer.commands.semantic {
+            if let DrawCmd::Path { segments, .. } = cmd {
+                for seg in segments {
+                    let y = match seg {
+                        PathSegment::MoveTo(_, y) | PathSegment::LineTo(_, y) => *y,
+                        _ => continue,
+                    };
+                    assert!(
+                        (0.0..=52.0).contains(&y),
+                        "面积路径 y={y} 越出 344×52 会话框(基线外推回潮)"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 负值数据:域含 0 且基线映射到绘图区内(0 为域上界 → 翻转 range 顶)。
+    #[test]
+    fn test_area_domain_keeps_negative_range_with_zero_ceiling() {
+        let spec = ChartSpec::builder()
+            .mark(Mark::Area)
+            .encoding(
+                Encoding::new()
+                    .x(crate::spec::Field::quantitative("x"))
+                    .y(crate::spec::Field::quantitative("y")),
+            )
+            .width(400.0)
+            .height(300.0)
+            .build()
+            .unwrap();
+        let theme = crate::theme::DefaultTheme;
+        let data = DataTable::with_columns(vec![
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(1.0), FieldValue::Numeric(2.0)],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(-30.0), FieldValue::Numeric(-5.0)],
+            ),
+        ]);
+        let y_scale =
+            AreaChart::build_y_scale(&spec, &layout_plot(&spec, &theme, &data), &data).unwrap();
+        assert_eq!(y_scale.domain(), (-30.0, 0.0));
+        // 基线 = map(0) = 翻转 range 顶 = plot.y(域上界)
+        let plot = layout_plot(&spec, &theme, &data);
+        assert!((y_scale.map(0.0) - plot.y).abs() < 1e-9);
+    }
+
+    fn layout_plot(
+        spec: &ChartSpec,
+        theme: &crate::theme::DefaultTheme,
+        data: &DataTable,
+    ) -> PlotArea {
+        compute_layout(spec, theme, data).plot_area
+    }
+
     #[test]
     fn test_area_chart_render_multi_series_stacked() {
         let spec = ChartSpec::builder()
@@ -693,24 +973,36 @@ mod tests {
             .unwrap();
 
         let data = DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(15.0),
-                FieldValue::Numeric(25.0),
-            ]),
-            Column::new("category", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("B".to_string()),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(25.0),
+                ],
+            ),
+            Column::new(
+                "category",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("B".to_string()),
+                ],
+            ),
         ]);
 
         let theme = crate::theme::DefaultTheme;
@@ -741,9 +1033,8 @@ mod tests {
         let theme = crate::theme::DefaultTheme;
 
         // 创建大数据集（超过 10000 点）
-        let large_data: Vec<FieldValue> = (0..15000)
-            .map(|i| FieldValue::Numeric(i as f64))
-            .collect();
+        let large_data: Vec<FieldValue> =
+            (0..15000).map(|i| FieldValue::Numeric(i as f64)).collect();
 
         let data = DataTable::with_columns(vec![
             Column::new("x", DataType::Quantitative, large_data.clone()),
@@ -756,7 +1047,15 @@ mod tests {
         let output = result.unwrap();
 
         // 应该成功渲染并降采样
-        assert!(output.layers.get_layer(LayerKind::Data).unwrap().commands.len() > 0);
+        assert!(
+            output
+                .layers
+                .get_layer(LayerKind::Data)
+                .unwrap()
+                .commands
+                .len()
+                > 0
+        );
     }
 
     #[test]
@@ -777,5 +1076,240 @@ mod tests {
 
         // 验证命中区域包含正确的数据值
         assert_eq!(first_region.data.len(), 2); // 2 列
+    }
+
+    // ---- v5 样式面:渐变填充 + per-series 样式 + 参考线 ----
+
+    #[test]
+    fn test_area_gradient_fill_vertical_series_color_to_transparent() {
+        let spec = create_test_spec();
+        let theme = crate::theme::DefaultTheme;
+        let data = create_test_data();
+
+        let output = AreaChart::render(&spec, &theme, &data).unwrap();
+        let data_layer = output.layers.get_layer(LayerKind::Data).unwrap();
+        assert_eq!(data_layer.commands.len(), 1);
+
+        // 填充为垂直线性渐变:顶(α0.35 系列色)→ 底(全透明)
+        let stops = AreaChart::gradient_stops_of(&data_layer.commands.semantic[0])
+            .expect("面积填充应为渐变");
+        assert_eq!(stops.len(), 2);
+        assert_eq!(stops[0].0, 0.0);
+        assert_eq!(stops[0].1, "rgba(31, 119, 180, 0.35)", "顶 = 系列色 α0.35");
+        assert_eq!(stops[1].0, 1.0);
+        assert_eq!(stops[1].1, "rgba(31, 119, 180, 0.00)", "底 = 全透明");
+
+        // 渐变方向为垂直(y0 < y1,x 恒定)
+        if let DrawCmd::Path {
+            fill: Some(FillStyle::Gradient(g)),
+            stroke: Some(s),
+            ..
+        } = &data_layer.commands.semantic[0]
+        {
+            if let GradientKind::Linear { x0, y0, x1, y1 } = g.kind {
+                assert!((x0 - x1).abs() < 1e-9, "垂直渐变 x 恒定");
+                assert!(y0 < y1, "自顶向基线衰减");
+            }
+            match s {
+                StrokeStyle::WithWidth { color, width } => {
+                    assert_eq!(color, "#1f77b4");
+                    assert!((width - 1.0).abs() < 1e-9);
+                }
+                other => panic!("描边应为系列色: {:?}", other),
+            }
+        } else {
+            panic!("应为带渐变填充+描边的 Path");
+        }
+    }
+
+    // ---- v5:series fill-opacity(面积填充不透明度) ----
+
+    #[test]
+    fn test_area_fill_opacity_scales_gradient_wash() {
+        let spec = ChartSpec::builder()
+            .mark(Mark::Area)
+            .encoding(
+                Encoding::new()
+                    .x(crate::spec::Field::quantitative("x"))
+                    .y(crate::spec::Field::quantitative("y")),
+            )
+            .width(800.0)
+            .height(400.0)
+            .with_series_style(crate::spec::SeriesStyle {
+                field_value: "*".to_string(),
+                color: Some("#1f77b4".to_string()),
+                stroke_width: None,
+                dash: None,
+                pattern: None,
+                fill_opacity: Some(0.5),
+                pattern_cap: None,
+            point: None,
+            pattern_color: None,
+            pattern_spacing: None,
+            })
+            .build()
+            .unwrap();
+        let theme = crate::theme::DefaultTheme;
+        let data = create_test_data();
+
+        let output = AreaChart::render(&spec, &theme, &data).unwrap();
+        let data_layer = output.layers.get_layer(LayerKind::Data).unwrap();
+        // 渐变顶停止色 = 0.35 × 0.5 = 0.175;底恒全透明;描边不受影响
+        let stops = AreaChart::gradient_stops_of(&data_layer.commands.semantic[0])
+            .expect("面积填充应为渐变");
+        assert_eq!(
+            stops[0].1, "rgba(31, 119, 180, 0.17)",
+            "顶 = α0.35×0.5(add_alpha 两位小数)"
+        );
+        assert_eq!(stops[1].1, "rgba(31, 119, 180, 0.00)", "底 = 全透明");
+        if let DrawCmd::Path {
+            stroke: Some(StrokeStyle::WithWidth { color, .. }),
+            ..
+        } = &data_layer.commands.semantic[0]
+        {
+            assert_eq!(color, "#1f77b4", "描边不随 fill-opacity 变透明");
+        } else {
+            panic!("应为带描边 Path");
+        }
+    }
+
+    #[test]
+    fn test_area_per_series_style_and_reference_lines() {
+        let spec = ChartSpec::builder()
+            .mark(Mark::Area)
+            .encoding(
+                Encoding::new()
+                    .x(crate::spec::Field::quantitative("x"))
+                    .y(crate::spec::Field::quantitative("y"))
+                    .color(crate::spec::Field::nominal("category")),
+            )
+            .width(800.0)
+            .height(400.0)
+            .with_series_style(crate::spec::SeriesStyle {
+                field_value: "*".to_string(),
+                color: Some("#2ca02c".to_string()),
+                stroke_width: None,
+                dash: Some(vec![4.0, 2.0]),
+                pattern: None,
+                fill_opacity: None,
+                pattern_cap: None,
+            point: None,
+            pattern_color: None,
+            pattern_spacing: None,
+            })
+            .with_reference_line(crate::spec::ReferenceLine::dashed(
+                crate::spec::ReferenceAxis::Y,
+                20.0,
+            ))
+            .build()
+            .unwrap();
+
+        let data = DataTable::with_columns(vec![
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(25.0),
+                ],
+            ),
+            Column::new(
+                "category",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("B".to_string()),
+                ],
+            ),
+        ]);
+
+        let theme = crate::theme::DefaultTheme;
+        let output = AreaChart::render(&spec, &theme, &data).unwrap();
+
+        // "*" 通配:两系列均覆盖为绿色 + 虚线描边
+        let data_layer = output.layers.get_layer(LayerKind::Data).unwrap();
+        let strokes: Vec<_> = data_layer
+            .commands
+            .semantic
+            .iter()
+            .filter_map(|c| match c {
+                DrawCmd::Path { stroke, dash, .. } => Some((stroke.clone(), dash.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strokes.len(), 2);
+        for (stroke, dash) in &strokes {
+            match stroke {
+                Some(StrokeStyle::WithWidth { color, .. }) => assert_eq!(color, "#2ca02c"),
+                other => panic!("通配样式未生效: {:?}", other),
+            }
+            assert_eq!(dash.as_deref(), Some(&[4.0, 2.0][..]));
+        }
+
+        // 参考线入 Annotation 层,hit-regions 不受影响
+        let annotation = output.layers.get_layer(LayerKind::Annotation).unwrap();
+        assert_eq!(annotation.commands.len(), 1);
+        assert_eq!(output.hit_regions.len(), 4);
+    }
+
+    /// v5 series.point 强制开：area 缺省不画顶点标记，显式 true 才画
+    /// （与 line 同形 r2.5 白边圆，line/area 同享开关面）。
+    #[test]
+    fn point_true_draws_vertex_marks_on_area() {
+        let count_markers = |spec: &ChartSpec, data: &DataTable| {
+            let theme = DefaultTheme;
+            let out = AreaChart::render(spec, &theme, data).unwrap();
+            out.layers
+                .get_layer(LayerKind::Data)
+                .map(|l| {
+                    l.commands
+                        .semantic
+                        .iter()
+                        .filter(|c| matches!(c, DrawCmd::Circle { id: Some(_), .. }))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let spec_with_point = |point: Option<bool>| {
+            let mut spec = create_test_spec();
+            spec.series_style.push(crate::spec::SeriesStyle {
+                field_value: "*".to_string(),
+                color: None,
+                stroke_width: None,
+                dash: None,
+                pattern: None,
+                fill_opacity: None,
+                pattern_cap: None,
+                point,
+                pattern_color: None,
+                pattern_spacing: None,
+            });
+            spec
+        };
+        let data = create_test_data();
+        assert_eq!(
+            count_markers(&spec_with_point(Some(true)), &data),
+            5,
+            "area series.point:true 强制开顶点标记（每点一枚）"
+        );
+        assert_eq!(
+            count_markers(&spec_with_point(None), &data),
+            0,
+            "area 缺省不画顶点标记（既有行为零漂移）"
+        );
     }
 }

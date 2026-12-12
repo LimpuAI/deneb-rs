@@ -261,8 +261,15 @@ impl MarkAnim for LineAnim {
                 DrawCmd::Path { segments, stroke, .. } => {
                     let p = local_progress(anim, series_ordinal, t);
                     truncate_by_arclength(segments, p);
-                    if let Some(StrokeStyle::Color(c)) = stroke {
-                        *c = deneb_core::with_alpha(c, fade);
+                    // v5 per-series:描边可为 WithWidth(显式线宽),淡入同享
+                    if let Some(stroke) = stroke {
+                        match stroke {
+                            StrokeStyle::Color(c) => *c = deneb_core::with_alpha(c, fade),
+                            StrokeStyle::WithWidth { color, .. } => {
+                                *color = deneb_core::with_alpha(color, fade)
+                            }
+                            StrokeStyle::None => {}
+                        }
                     }
                     series_ordinal += 1;
                 }
@@ -309,8 +316,15 @@ impl MarkAnim for AreaAnim {
                     if let Some(f) = fill.as_mut() {
                         alpha_fill(f, fade);
                     }
-                    if let Some(StrokeStyle::Color(c)) = stroke {
-                        *c = deneb_core::with_alpha(c, fade);
+                    // v5 per-series:描边可为 WithWidth(显式线宽),淡入同享
+                    if let Some(stroke) = stroke {
+                        match stroke {
+                            StrokeStyle::Color(c) => *c = deneb_core::with_alpha(c, fade),
+                            StrokeStyle::WithWidth { color, .. } => {
+                                *color = deneb_core::with_alpha(color, fade)
+                            }
+                            StrokeStyle::None => {}
+                        }
                     }
                 }
                 // 面积顶点标记(T26 顶点圆点):按点 id drop-in

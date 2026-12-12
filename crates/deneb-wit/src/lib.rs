@@ -5,14 +5,13 @@
 //! 2. 独立组件模式：通过 WIT 接口作为 WASI 组件运行
 
 #![warn(clippy::all)]
-#![allow(missing_docs)]  // WIT type fields are self-documenting
+#![allow(missing_docs)] // WIT type fields are self-documenting
 
-pub use deneb_core;
 pub use deneb_component;
+pub use deneb_core;
 
 pub mod session;
-pub use session::{ChartSession, render_mark_static, wit_theme_to_record};
-
+pub use session::{render_mark_static, wit_theme_to_record, ChartSession};
 
 /// WIT 类型定义 — 与 deneb-viz.wit 中的 record 一一对应(v2 resource session 协议)
 pub mod wit_types {
@@ -251,6 +250,9 @@ pub mod wit_types {
         pub tick_font_size: f64,
         /// (top, right, bottom, left)
         pub margin: (f64, f64, f64, f64),
+        /// v5:网格虚线节律(px;None = 实线 — 向后兼容)
+        #[serde(default)]
+        pub grid_dash: Option<Vec<f64>>,
     }
 
     /// WIT 入场编排配置
@@ -262,7 +264,7 @@ pub mod wit_types {
         pub disable: bool,
     }
 
-    /// WIT 图表规格定义(v2:theme 移除,animation 新增)
+    /// WIT 图表规格定义(v2:theme 移除,animation 新增;v5 样式面)
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct WitChartSpec {
         pub mark: String,
@@ -279,17 +281,208 @@ pub mod wit_types {
         pub height: f64,
         pub title: Option<String>,
         pub animation: Option<WitAnimationConfig>,
+        /// v5:per-series 样式覆盖(空 = 主题默认)
+        #[serde(default)]
+        pub series_style: Vec<WitSeriesStyle>,
+        /// v5:参考线(空 = 无;非交互件)
+        #[serde(default)]
+        pub reference_lines: Vec<WitReferenceLine>,
+        /// v5:轴配置(None = 主题默认布局)
+        #[serde(default)]
+        pub axis_config: Option<WitAxisConfig>,
+        /// v5:数值标注(presence = show;柱/线消费;None = 不标注)
+        #[serde(default)]
+        pub value_labels: Option<WitValueLabelsConfig>,
+        /// v5:柱圆角覆盖(px;None = 组件默认 4px)
+        #[serde(default)]
+        pub bar_radius: Option<f64>,
+        /// v5:per-chart 边距覆盖(None = 主题 margin)
+        #[serde(default)]
+        pub margin: Option<(f64, f64, f64, f64)>,
+        /// v5:图例显隐(None = ≥2 系列自动;false 恒隐;true 恒显)
+        #[serde(default)]
+        pub legend: Option<bool>,
+        /// v5:轴刻度/标签字号覆盖(px;None = 主题档)
+        #[serde(default)]
+        pub font_size: Option<f64>,
+        /// v5:实时模式(true = update-data 不重播入场,数据直切)
+        #[serde(default)]
+        pub live: Option<bool>,
+        /// v5:line/area 路径插值词表(缺省 linear)
+        #[serde(default)]
+        pub interpolate: Option<WitInterpolateMethod>,
+        /// v5:bar + color 多系列带内布局(缺省 stack)
+        #[serde(default)]
+        pub bar_mode: Option<WitBarMode>,
+    }
+
+    /// WIT 路径插值词表(line/area;缺省 linear 直连)
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub enum WitInterpolateMethod {
+        Linear,
+        Monotone,
+        Step,
+        Basis,
+    }
+
+    /// WIT bar 多系列带内布局闭集(缺省 stack)
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub enum WitBarMode {
+        Stack,
+        Group,
+    }
+
+    // ---- v5 标注面镜像类型 ----
+
+    /// WIT 数值标注配置(presence 即 show)
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct WitValueLabelsConfig {
+        /// 气泡底(圆角矩形 + 反色文字);false = 纯文字
+        pub bubble: bool,
+        /// 覆盖色(bubble = 气泡底色,plain = 文字色;缺省前景色)
+        pub color: Option<String>,
+        /// 数值模板,`{}` 占位数值
+        pub format: Option<String>,
+        /// 字号覆盖(None = spec.font-size ∨ 主题 tick 档)
+        pub font_size: Option<f64>,
+        /// 气泡内边距覆盖(px;None = 字号派生档 fs*0.35,min 3)
+        pub padding: Option<f64>,
+        /// 仅标注指定系列(color encoding 字段值精确匹配;None = 全系列)
+        pub only: Option<String>,
+    }
+
+    // ---- v5 样式面镜像类型 ----
+
+    /// WIT 填充图案闭集
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub enum WitFillPattern {
+        Solid,
+        Hatch,
+    }
+
+    /// WIT per-series 样式覆盖(field-value 匹配;"*" 通配)
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct WitSeriesStyle {
+        pub field_value: String,
+        pub color: Option<String>,
+        pub stroke_width: Option<f64>,
+        pub dash: Option<Vec<f64>>,
+        pub pattern: Option<WitFillPattern>,
+        /// 填充不透明度(0-1;None = 1;bar 柱体/area 面填充消费)
+        pub fill_opacity: Option<f64>,
+        /// 填充图案帽段占比(0-1;hatch 自柱顶覆盖该比例、柱体其余段实色;
+        /// None/1 = 整柱图案)
+        #[serde(default)]
+        pub pattern_cap: Option<f64>,
+        /// 顶点标记显隐开关(Vega-Lite mark.point;None = 既有隐式判据)
+        #[serde(default)]
+        pub point: Option<bool>,
+        /// 填充图案线墨色(None = 系列色)
+        #[serde(default)]
+        pub pattern_color: Option<String>,
+        /// 填充图案线间距 px(None = 既有自适度)
+        #[serde(default)]
+        pub pattern_spacing: Option<f64>,
+    }
+
+    /// WIT 参考线取值(number = 轴数据坐标;now = 数据最大 x/y)
+    #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub enum WitReferenceValue {
+        Number(f64),
+        Now,
+    }
+
+    /// WIT 参考线所属轴
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub enum WitReferenceAxis {
+        X,
+        Y,
+    }
+
+    /// WIT 参考线线型
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub enum WitReferenceLineStyle {
+        Dashed,
+        Solid,
+    }
+
+    /// WIT 参考线
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct WitReferenceLine {
+        pub axis: WitReferenceAxis,
+        pub value: WitReferenceValue,
+        pub style: WitReferenceLineStyle,
+        pub color: Option<String>,
+        pub label: Option<String>,
+    }
+
+    /// WIT 轴位置闭集
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    pub enum WitAxisPosition {
+        Left,
+        Right,
+        Top,
+        Bottom,
+    }
+
+    /// WIT 单轴样式
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct WitAxisStyle {
+        pub show: Option<bool>,
+        pub position: Option<WitAxisPosition>,
+        /// "{}" 占位刻度值的前缀/后缀模板
+        pub format: Option<String>,
+        /// 轴值域上限覆盖(当前 y 轴消费,nice-domain 面)
+        pub max: Option<f64>,
+        /// nice-domain 开关(缺省开;false = 精确数据 max)
+        pub nice: Option<bool>,
+        /// 刻度数值格式符(d3-format 子集,与 format 模板正交)
+        #[serde(default)]
+        pub number_format: Option<String>,
+        /// 轴标题(空串 = 隐藏 field-name 回落;非空 = 覆盖文本)
+        #[serde(default)]
+        pub title: Option<String>,
+        /// 类目 band 内边距覆盖(0-0.6;bar x 带消费)
+        #[serde(default)]
+        pub band_padding: Option<f64>,
+        /// 显式刻度值列表(Vega-Lite axis.values;声明即取代 nice 刻度梯,
+        /// 值域扩至覆盖声明值)
+        #[serde(default)]
+        pub values: Option<Vec<f64>>,
+        /// group 子带内边距(0-0.6;Vega-Lite xOffset paddingInner 同源)
+        #[serde(default)]
+        pub group_padding: Option<f64>,
+    }
+
+    /// WIT 轴配置
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct WitAxisConfig {
+        pub x: Option<WitAxisStyle>,
+        pub y: Option<WitAxisStyle>,
+        /// 网格可见性(show=false 全隐网格线;None = 显示)
+        #[serde(default)]
+        pub grid: Option<WitGridStyle>,
+    }
+
+    /// WIT 网格样式(虚线节律走 theme.grid_dash)
+    /// x/y = 每轴网格可见性(直角坐标系;None = 随全局 show,显式声明恒胜)
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct WitGridStyle {
+        pub show: Option<bool>,
+        #[serde(default)]
+        pub x: Option<bool>,
+        #[serde(default)]
+        pub y: Option<bool>,
     }
 }
 
 /// 类型转换层 — WIT types ↔ deneb internal types
 pub mod convert {
     use super::wit_types::*;
+    use deneb_component::{ChartOutput, ChartSpec, Encoding, Field, Mark};
     use deneb_core::{
-        DataTable, Column, FieldValue, DataType,
-        DrawCmd, LayerKind, Layer, HitRegion,
+        Column, DataTable, DataType, DrawCmd, FieldValue, HitRegion, Layer, LayerKind,
     };
-    use deneb_component::{Mark, Field, Encoding, ChartSpec, ChartOutput};
 
     /// 转换错误
     #[derive(Debug, Clone, PartialEq)]
@@ -361,7 +554,9 @@ pub mod convert {
     }
 
     /// WIT 数据表转换为内部数据表
-    pub fn wit_data_table_to_data_table(wit_table: WitDataTable) -> Result<DataTable, ConvertError> {
+    pub fn wit_data_table_to_data_table(
+        wit_table: WitDataTable,
+    ) -> Result<DataTable, ConvertError> {
         if wit_table.columns.is_empty() {
             return Ok(DataTable::new());
         }
@@ -389,10 +584,14 @@ pub mod convert {
 
     /// 内部数据表转换为 WIT 数据表
     pub fn data_table_to_wit_data_table(table: &DataTable) -> WitDataTable {
-        let columns = table.columns.iter().map(|col| WitSchemaField {
-            name: col.name.clone(),
-            data_type: data_type_to_str(col.data_type),
-        }).collect();
+        let columns = table
+            .columns
+            .iter()
+            .map(|col| WitSchemaField {
+                name: col.name.clone(),
+                data_type: data_type_to_str(col.data_type),
+            })
+            .collect();
 
         let row_count = table.row_count();
         let col_count = table.column_count();
@@ -444,25 +643,29 @@ pub mod convert {
     ) -> Result<ChartSpec, ConvertError> {
         let mark = str_to_mark(&wit_spec.mark)?;
 
-        let x_field = table.get_column(&wit_spec.x_field)
+        let x_field = table
+            .get_column(&wit_spec.x_field)
             .map(|col| match col.data_type {
-                deneb_core::DataType::Nominal | deneb_core::DataType::Ordinal => Field::nominal(&wit_spec.x_field),
+                deneb_core::DataType::Nominal | deneb_core::DataType::Ordinal => {
+                    Field::nominal(&wit_spec.x_field)
+                }
                 deneb_core::DataType::Temporal => Field::temporal(&wit_spec.x_field),
                 _ => Field::quantitative(&wit_spec.x_field),
             })
             .unwrap_or_else(|| Field::quantitative(&wit_spec.x_field));
 
-        let y_field = table.get_column(&wit_spec.y_field)
+        let y_field = table
+            .get_column(&wit_spec.y_field)
             .map(|col| match col.data_type {
-                deneb_core::DataType::Nominal | deneb_core::DataType::Ordinal => Field::nominal(&wit_spec.y_field),
+                deneb_core::DataType::Nominal | deneb_core::DataType::Ordinal => {
+                    Field::nominal(&wit_spec.y_field)
+                }
                 deneb_core::DataType::Temporal => Field::temporal(&wit_spec.y_field),
                 _ => Field::quantitative(&wit_spec.y_field),
             })
             .unwrap_or_else(|| Field::quantitative(&wit_spec.y_field));
 
-        let mut encoding = Encoding::new()
-            .x(x_field)
-            .y(y_field);
+        let mut encoding = Encoding::new().x(x_field).y(y_field);
 
         if let Some(color_field) = &wit_spec.color_field {
             encoding = encoding.color(Field::nominal(color_field));
@@ -496,13 +699,138 @@ pub mod convert {
             .mark(mark)
             .encoding(encoding)
             .width(wit_spec.width)
-            .height(wit_spec.height);
+            .height(wit_spec.height)
+            // v5 样式面
+            .series_style(
+                wit_spec
+                    .series_style
+                    .iter()
+                    .map(|s| deneb_component::SeriesStyle {
+                        field_value: s.field_value.clone(),
+                        color: s.color.clone(),
+                        stroke_width: s.stroke_width,
+                        dash: s.dash.clone(),
+                        pattern: s.pattern.map(|p| match p {
+                            WitFillPattern::Solid => deneb_component::FillPattern::Solid,
+                            WitFillPattern::Hatch => deneb_component::FillPattern::Hatch,
+                        }),
+                        fill_opacity: s.fill_opacity,
+                        pattern_cap: s.pattern_cap,
+                        point: s.point,
+                        pattern_color: s.pattern_color.clone(),
+                        pattern_spacing: s.pattern_spacing,
+                    })
+                    .collect(),
+            )
+            .reference_lines(
+                wit_spec
+                    .reference_lines
+                    .iter()
+                    .map(|rl| deneb_component::ReferenceLine {
+                        axis: match rl.axis {
+                            WitReferenceAxis::X => deneb_component::ReferenceAxis::X,
+                            WitReferenceAxis::Y => deneb_component::ReferenceAxis::Y,
+                        },
+                        value: match rl.value {
+                            WitReferenceValue::Number(n) => {
+                                deneb_component::ReferenceValue::Number(n)
+                            }
+                            WitReferenceValue::Now => deneb_component::ReferenceValue::Now,
+                        },
+                        style: match rl.style {
+                            WitReferenceLineStyle::Dashed => {
+                                deneb_component::ReferenceLineStyle::Dashed
+                            }
+                            WitReferenceLineStyle::Solid => {
+                                deneb_component::ReferenceLineStyle::Solid
+                            }
+                        },
+                        color: rl.color.clone(),
+                        label: rl.label.clone(),
+                    })
+                    .collect(),
+            );
+
+        if let Some(axis_config) = &wit_spec.axis_config {
+            builder = builder.axis_config(deneb_component::AxisConfig {
+                x: axis_config
+                    .x
+                    .as_ref()
+                    .map(|s| wit_axis_style_to_internal(s)),
+                y: axis_config
+                    .y
+                    .as_ref()
+                    .map(|s| wit_axis_style_to_internal(s)),
+                grid: axis_config
+                    .grid
+                    .as_ref()
+                    .map(|g| deneb_component::GridStyle {
+                        show: g.show,
+                        x: g.x,
+                        y: g.y,
+                    }),
+            });
+        }
+
+        // v5 标注/布局面
+        builder = builder
+            .value_labels(wit_spec.value_labels.as_ref().map(|vl| {
+                deneb_component::ValueLabelsConfig {
+                    bubble: vl.bubble,
+                    color: vl.color.clone(),
+                    format: vl.format.clone(),
+                    font_size: vl.font_size,
+                    padding: vl.padding,
+                    only: vl.only.clone(),
+                }
+            }))
+            .bar_radius(wit_spec.bar_radius)
+            .margin_override(wit_spec.margin)
+            .legend(wit_spec.legend)
+            .font_size(wit_spec.font_size)
+            .live(wit_spec.live.unwrap_or(false))
+            .interpolate(wit_spec.interpolate.map(|m| match m {
+                WitInterpolateMethod::Linear => deneb_component::Interpolate::Linear,
+                WitInterpolateMethod::Monotone => deneb_component::Interpolate::Monotone,
+                WitInterpolateMethod::Step => deneb_component::Interpolate::Step,
+                WitInterpolateMethod::Basis => deneb_component::Interpolate::Basis,
+            }))
+            .bar_mode(wit_spec.bar_mode.map(|m| match m {
+                WitBarMode::Stack => deneb_component::BarMode::Stack,
+                WitBarMode::Group => deneb_component::BarMode::Group,
+            }));
 
         if let Some(title) = &wit_spec.title {
             builder = builder.title(title);
         }
 
-        builder.build().map_err(|e| ConvertError::TypeMismatch(e.to_string()))
+        builder
+            .build()
+            .map_err(|e| ConvertError::TypeMismatch(e.to_string()))
+    }
+
+    /// WIT axis-style → 内部 AxisStyle(v5)
+    fn wit_axis_style_to_internal(s: &WitAxisStyle) -> deneb_component::AxisStyle {
+        deneb_component::AxisStyle {
+            show: s.show,
+            position: s.position.map(|p| match p {
+                WitAxisPosition::Left => deneb_component::AxisPosition::Left,
+                WitAxisPosition::Right => deneb_component::AxisPosition::Right,
+                WitAxisPosition::Top => deneb_component::AxisPosition::Top,
+                WitAxisPosition::Bottom => deneb_component::AxisPosition::Bottom,
+            }),
+            format: s.format.clone(),
+            // nice-domain 面
+            max: s.max,
+            nice: s.nice,
+            // v5 轴面扩:数值格式符 / 标题 / band 内边距 / 显式刻度值 /
+            // group 子带内边距
+            number_format: s.number_format.clone(),
+            title: s.title.clone(),
+            band_padding: s.band_padding,
+            values: s.values.clone(),
+            group_padding: s.group_padding,
+        }
     }
 
     /// FillStyle → WitPaint(渐变无损;径向渐变回退首停止色 — v2 已知限制)
@@ -510,10 +838,22 @@ pub mod convert {
         match fill {
             Some(deneb_core::FillStyle::Color(c)) => Some(WitPaint::Solid(c)),
             Some(deneb_core::FillStyle::Gradient(g)) => match g.kind {
-                deneb_core::GradientKind::Linear { x0, y0, x1, y1 } => Some(WitPaint::Gradient(WitLinearGradient {
-                    x0, y0, x1, y1,
-                    stops: g.stops.iter().map(|s| WitGradientStop { pos: s.offset, color: s.color.clone() }).collect(),
-                })),
+                deneb_core::GradientKind::Linear { x0, y0, x1, y1 } => {
+                    Some(WitPaint::Gradient(WitLinearGradient {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        stops: g
+                            .stops
+                            .iter()
+                            .map(|s| WitGradientStop {
+                                pos: s.offset,
+                                color: s.color.clone(),
+                            })
+                            .collect(),
+                    }))
+                }
                 deneb_core::GradientKind::Radial { .. } => {
                     g.stops.first().map(|s| WitPaint::Solid(s.color.clone()))
                 }
@@ -526,7 +866,9 @@ pub mod convert {
     ///
     /// `WithWidth` 携带语义线宽(如选中 outline 的 `ChartAnim::outline_width`);
     /// 普通 `Color` 返回 None,由调用方回退主题默认线宽。
-    fn stroke_style_to_paint(stroke: Option<deneb_core::StrokeStyle>) -> (Option<WitPaint>, Option<f64>) {
+    fn stroke_style_to_paint(
+        stroke: Option<deneb_core::StrokeStyle>,
+    ) -> (Option<WitPaint>, Option<f64>) {
         match stroke {
             Some(deneb_core::StrokeStyle::Color(c)) => (Some(WitPaint::Solid(c)), None),
             Some(deneb_core::StrokeStyle::WithWidth { color, width }) => {
@@ -555,9 +897,11 @@ pub mod convert {
     fn text_fill_color(fill: &deneb_core::FillStyle) -> String {
         match fill {
             deneb_core::FillStyle::Color(c) => c.clone(),
-            deneb_core::FillStyle::Gradient(g) => {
-                g.stops.first().map(|s| s.color.clone()).unwrap_or_else(|| "#000".to_string())
-            }
+            deneb_core::FillStyle::Gradient(g) => g
+                .stops
+                .first()
+                .map(|s| s.color.clone())
+                .unwrap_or_else(|| "#000".to_string()),
             deneb_core::FillStyle::None => "#000".to_string(),
         }
     }
@@ -568,15 +912,30 @@ pub mod convert {
     /// `default_stroke_width`:普通 `StrokeStyle::Color` 不携带线宽,描边出现时以
     /// 主题默认线宽传出;`StrokeStyle::WithWidth`(如选中 outline)的显式线宽优先。
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_cmd_to_wit_draw_cmd_flat(cmd: DrawCmd, depth: u32, default_stroke_width: f64) -> Vec<WitDrawCmd> {
+    pub fn draw_cmd_to_wit_draw_cmd_flat(
+        cmd: DrawCmd,
+        depth: u32,
+        default_stroke_width: f64,
+    ) -> Vec<WitDrawCmd> {
         match cmd {
-            DrawCmd::Rect { x, y, width, height, fill, stroke, corner_radius, corner_radii, id } => {
+            DrawCmd::Rect {
+                x,
+                y,
+                width,
+                height,
+                fill,
+                stroke,
+                corner_radius,
+                corner_radii,
+                id,
+            } => {
                 let (stroke_paint, stroke_w) = stroke_style_to_paint(stroke);
                 vec![WitDrawCmd {
                     cmd_type: "rect".to_string(),
                     params: vec![x, y, width, height],
                     fill: fill_style_to_paint(fill),
-                    stroke_width: stroke_w.or_else(|| stroke_paint.is_some().then_some(default_stroke_width)),
+                    stroke_width: stroke_w
+                        .or_else(|| stroke_paint.is_some().then_some(default_stroke_width)),
                     stroke: stroke_paint,
                     corner_radius,
                     corner_radii,
@@ -591,13 +950,21 @@ pub mod convert {
                     fill_gradient_along: None,
                 }]
             }
-            DrawCmd::Circle { cx, cy, r, fill, stroke, id } => {
+            DrawCmd::Circle {
+                cx,
+                cy,
+                r,
+                fill,
+                stroke,
+                id,
+            } => {
                 let (stroke_paint, stroke_w) = stroke_style_to_paint(stroke);
                 vec![WitDrawCmd {
                     cmd_type: "circle".to_string(),
                     params: vec![cx, cy, r],
                     fill: fill_style_to_paint(fill),
-                    stroke_width: stroke_w.or_else(|| stroke_paint.is_some().then_some(default_stroke_width)),
+                    stroke_width: stroke_w
+                        .or_else(|| stroke_paint.is_some().then_some(default_stroke_width)),
                     stroke: stroke_paint,
                     corner_radius: None,
                     corner_radii: None,
@@ -612,13 +979,23 @@ pub mod convert {
                     fill_gradient_along: None,
                 }]
             }
-            DrawCmd::Arc { cx, cy, r, start_angle, end_angle, fill, stroke, id } => {
+            DrawCmd::Arc {
+                cx,
+                cy,
+                r,
+                start_angle,
+                end_angle,
+                fill,
+                stroke,
+                id,
+            } => {
                 let (stroke_paint, stroke_w) = stroke_style_to_paint(stroke);
                 vec![WitDrawCmd {
                     cmd_type: "arc".to_string(),
                     params: vec![cx, cy, r, start_angle, end_angle],
                     fill: fill_style_to_paint(fill),
-                    stroke_width: stroke_w.or_else(|| stroke_paint.is_some().then_some(default_stroke_width)),
+                    stroke_width: stroke_w
+                        .or_else(|| stroke_paint.is_some().then_some(default_stroke_width)),
                     stroke: stroke_paint,
                     corner_radius: None,
                     corner_radii: None,
@@ -633,7 +1010,14 @@ pub mod convert {
                     fill_gradient_along: None,
                 }]
             }
-            DrawCmd::Text { x, y, content, style, anchor, baseline } => {
+            DrawCmd::Text {
+                x,
+                y,
+                content,
+                style,
+                anchor,
+                baseline,
+            } => {
                 // params: [x, y, font_size, anchor(0=Start,1=Middle,2=End), baseline(0=Top,1=Middle,2=Bottom,3=Alphabetic), rotation-deg(顺时针,绕 anchor 点)]
                 let anchor_code = match anchor {
                     deneb_core::TextAnchor::Start => 0.0,
@@ -648,7 +1032,14 @@ pub mod convert {
                 };
                 vec![WitDrawCmd {
                     cmd_type: "text".to_string(),
-                    params: vec![x, y, style.font_size, anchor_code, baseline_code, style.rotation],
+                    params: vec![
+                        x,
+                        y,
+                        style.font_size,
+                        anchor_code,
+                        baseline_code,
+                        style.rotation,
+                    ],
                     fill: Some(WitPaint::Solid(text_fill_color(&style.fill))),
                     stroke: None,
                     stroke_width: None,
@@ -665,7 +1056,14 @@ pub mod convert {
                     fill_gradient_along: None,
                 }]
             }
-            DrawCmd::Path { segments, fill, stroke, dash, line_cap, id } => {
+            DrawCmd::Path {
+                segments,
+                fill,
+                stroke,
+                dash,
+                line_cap,
+                id,
+            } => {
                 // 编码 PathSegment 到 params 数组
                 // 格式：[type_code, ...coords] 逐段拼接
                 // 0=MoveTo(x,y), 1=LineTo(x,y), 2=BezierTo(cp1x,cp1y,cp2x,cp2y,x,y),
@@ -673,8 +1071,12 @@ pub mod convert {
                 let mut params = Vec::new();
                 for seg in &segments {
                     match seg {
-                        deneb_core::PathSegment::MoveTo(x, y) => params.extend_from_slice(&[0.0, *x, *y]),
-                        deneb_core::PathSegment::LineTo(x, y) => params.extend_from_slice(&[1.0, *x, *y]),
+                        deneb_core::PathSegment::MoveTo(x, y) => {
+                            params.extend_from_slice(&[0.0, *x, *y])
+                        }
+                        deneb_core::PathSegment::LineTo(x, y) => {
+                            params.extend_from_slice(&[1.0, *x, *y])
+                        }
                         deneb_core::PathSegment::BezierTo(cp1x, cp1y, cp2x, cp2y, x, y) => {
                             params.extend_from_slice(&[2.0, *cp1x, *cp1y, *cp2x, *cp2y, *x, *y]);
                         }
@@ -682,7 +1084,15 @@ pub mod convert {
                             params.extend_from_slice(&[3.0, *cpx, *cpy, *x, *y]);
                         }
                         deneb_core::PathSegment::Arc(cx, cy, r, start, end, ccw) => {
-                            params.extend_from_slice(&[4.0, *cx, *cy, *r, *start, *end, if *ccw { 1.0 } else { 0.0 }]);
+                            params.extend_from_slice(&[
+                                4.0,
+                                *cx,
+                                *cy,
+                                *r,
+                                *start,
+                                *end,
+                                if *ccw { 1.0 } else { 0.0 },
+                            ]);
                         }
                         deneb_core::PathSegment::Close => params.push(5.0),
                     }
@@ -693,7 +1103,8 @@ pub mod convert {
                     cmd_type: "path".to_string(),
                     params,
                     fill: fill_style_to_paint(fill),
-                    stroke_width: stroke_w.or_else(|| stroke_paint.is_some().then_some(default_stroke_width)),
+                    stroke_width: stroke_w
+                        .or_else(|| stroke_paint.is_some().then_some(default_stroke_width)),
                     stroke: stroke_paint,
                     corner_radius: None,
                     corner_radii: None,
@@ -708,11 +1119,10 @@ pub mod convert {
                     fill_gradient_along: None,
                 }]
             }
-            DrawCmd::Group { label: _, items } => {
-                items.into_iter()
-                    .flat_map(|c| draw_cmd_to_wit_draw_cmd_flat(c, depth + 1, default_stroke_width))
-                    .collect()
-            }
+            DrawCmd::Group { label: _, items } => items
+                .into_iter()
+                .flat_map(|c| draw_cmd_to_wit_draw_cmd_flat(c, depth + 1, default_stroke_width))
+                .collect(),
         }
     }
 
@@ -739,7 +1149,11 @@ pub mod convert {
             bounds_y: region.bounds.y,
             bounds_w: region.bounds.width,
             bounds_h: region.bounds.height,
-            datum: region.data.iter().map(|v| field_value_to_wit_field_value(v.clone())).collect(),
+            datum: region
+                .data
+                .iter()
+                .map(|v| field_value_to_wit_field_value(v.clone()))
+                .collect(),
             hover: region.hover.map(|h| WitHoverEffect {
                 kind: h.kind,
                 params: h.params,
@@ -749,7 +1163,10 @@ pub mod convert {
 
     /// 内部 Layer 转换为 WIT Layer(v2:hit-regions 不再嵌入层;dirty 由调用方标注)
     pub fn layer_to_wit_layer(layer: Layer, dirty: bool, default_stroke_width: f64) -> WitLayer {
-        let commands: Vec<WitDrawCmd> = layer.commands.semantic.into_iter()
+        let commands: Vec<WitDrawCmd> = layer
+            .commands
+            .semantic
+            .into_iter()
             .flat_map(|c| draw_cmd_to_wit_draw_cmd_flat(c, 0, default_stroke_width))
             .collect();
 
@@ -763,8 +1180,15 @@ pub mod convert {
     }
 
     /// 内部 ChartOutput 转换为 WIT RenderResult(全部层标 dirty — 全量渲染路径)
-    pub fn chart_output_to_wit_render_result(output: ChartOutput, default_stroke_width: f64) -> WitRenderResult {
-        let layers = output.layers.all().iter().cloned()
+    pub fn chart_output_to_wit_render_result(
+        output: ChartOutput,
+        default_stroke_width: f64,
+    ) -> WitRenderResult {
+        let layers = output
+            .layers
+            .all()
+            .iter()
+            .cloned()
             .map(|layer| layer_to_wit_layer(layer, true, default_stroke_width))
             .collect();
         WitRenderResult { layers }
@@ -773,8 +1197,8 @@ pub mod convert {
 
 /// 库调用模式 API
 pub mod lib_mode {
-    use super::wit_types::*;
     use super::convert::*;
+    use super::wit_types::*;
     use crate::session::render_mark_static;
     use deneb_component::theme::Theme;
 
@@ -784,8 +1208,8 @@ pub mod lib_mode {
             "csv" => {
                 #[cfg(feature = "csv")]
                 {
-                    let data_str = std::str::from_utf8(data)
-                        .map_err(|e| format!("Invalid UTF-8: {}", e))?;
+                    let data_str =
+                        std::str::from_utf8(data).map_err(|e| format!("Invalid UTF-8: {}", e))?;
                     deneb_core::parser::csv::parse_csv(data_str).map_err(|e| e.to_string())?
                 }
                 #[cfg(not(feature = "csv"))]
@@ -796,8 +1220,8 @@ pub mod lib_mode {
             "json" => {
                 #[cfg(feature = "json")]
                 {
-                    let data_str = std::str::from_utf8(data)
-                        .map_err(|e| format!("Invalid UTF-8: {}", e))?;
+                    let data_str =
+                        std::str::from_utf8(data).map_err(|e| format!("Invalid UTF-8: {}", e))?;
                     deneb_core::parser::json::parse_json(data_str).map_err(|e| e.to_string())?
                 }
                 #[cfg(not(feature = "json"))]
@@ -832,18 +1256,28 @@ pub mod lib_mode {
     }
 
     /// 使用预解析的 WitDataTable 渲染图表(单发路径;主题为 DefaultTheme — 有状态会话见 session 模块)
-    pub fn render_from_wit_table(wit_table: WitDataTable, spec: WitChartSpec) -> Result<WitRenderResult, String> {
+    pub fn render_from_wit_table(
+        wit_table: WitDataTable,
+        spec: WitChartSpec,
+    ) -> Result<WitRenderResult, String> {
         let table = wit_data_table_to_data_table(wit_table).map_err(|e| e.to_string())?;
         let chart_spec = wit_chart_spec_with_table(&spec, &table).map_err(|e| e.to_string())?;
 
         let theme = deneb_component::DefaultTheme;
         let output = render_mark_static(&chart_spec, &theme, &table)?;
 
-        Ok(chart_output_to_wit_render_result(output, theme.default_stroke_width()))
+        Ok(chart_output_to_wit_render_result(
+            output,
+            theme.default_stroke_width(),
+        ))
     }
 
     /// 渲染图表
-    pub fn render(data: &[u8], format: &str, spec: WitChartSpec) -> Result<WitRenderResult, String> {
+    pub fn render(
+        data: &[u8],
+        format: &str,
+        spec: WitChartSpec,
+    ) -> Result<WitRenderResult, String> {
         let wit_table = parse_data(data, format)?;
         render_from_wit_table(wit_table, spec)
     }
@@ -870,14 +1304,14 @@ pub mod lib_mode {
 
 /// 独立组件模式
 pub mod component_mode {
-    use super::wit_types::*;
     use super::lib_mode;
+    use super::wit_types::*;
     use serde_json;
 
     /// 组件输入配置
     #[derive(Debug, serde::Deserialize)]
     pub struct ComponentInput {
-        pub data: String,  // base64 编码的字节
+        pub data: String, // base64 编码的字节
         pub format: String,
         pub spec: WitChartSpec,
     }
@@ -894,7 +1328,8 @@ pub mod component_mode {
 
         // 1. 从 stdin 读取 JSON 配置
         let mut input_str = String::new();
-        io::stdin().read_to_string(&mut input_str)
+        io::stdin()
+            .read_to_string(&mut input_str)
             .map_err(|e| format!("Failed to read stdin: {}", e))?;
 
         // 2. 解析配置
@@ -903,7 +1338,8 @@ pub mod component_mode {
 
         // 3. 解码数据
         use base64::Engine;
-        let data_bytes = base64::engine::general_purpose::STANDARD.decode(&input.data)
+        let data_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&input.data)
             .map_err(|e| format!("Failed to decode base64 data: {}", e))?;
 
         // 4. 调用渲染
@@ -920,5 +1356,5 @@ pub mod component_mode {
 }
 
 // 重新导出 WIT 类型
-pub use wit_types::*;
 pub use lib_mode::*;
+pub use wit_types::*;

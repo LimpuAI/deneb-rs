@@ -49,7 +49,7 @@ impl StripChart {
 
         // 网格层
         if let Some(y_axis) = &layout.y_axis {
-            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(theme, &y_axis.tick_positions, plot_area));
+            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(spec, theme, &y_axis.tick_positions, plot_area));
         }
 
         // 数据层（散点）
@@ -184,6 +184,9 @@ impl StripChart {
         };
 
         // Strip chart Y 轴不从 0 开始（位置编码）
+        // v5 nice-domain 面：域上界策略单源（显式 axis.y.max / nice
+        // 档位 headroom——与布局轴刻度同一策略）
+        let max = crate::layout::resolve_y_domain_max(spec, max);
         let y_scale = LinearScale::new(
             min,
             max,
@@ -557,5 +560,74 @@ mod tests {
             let again = StripChart::render(&spec, &theme, &data).unwrap();
             assert_eq!(p1, points_of(&again), "散点位置序列必须跨渲染确定");
         }
+    }
+
+    // ---- strip y 域策略钉（scale 与布局刻度两侧同策略）----
+
+    fn strip_spec_with_y_axis(y_axis: Option<crate::spec::AxisStyle>) -> ChartSpec {
+        ChartSpec::builder()
+            .mark(Mark::Strip)
+            .encoding(
+                Encoding::new()
+                    .x(Field::nominal("category"))
+                    .y(Field::quantitative("value")),
+            )
+            .axis_config(crate::spec::AxisConfig {
+                x: None,
+                y: y_axis,
+                grid: None,
+            })
+            .width(400.0)
+            .height(300.0)
+            .build()
+            .unwrap()
+    }
+
+    fn strip_y_domain(spec: &ChartSpec, values: &[f64]) -> (f64, f64) {
+        let data = DataTable::with_columns(vec![
+            Column::new(
+                "category",
+                DataType::Nominal,
+                values.iter().map(|_| FieldValue::Text("A".to_string())).collect(),
+            ),
+            Column::new(
+                "value",
+                DataType::Quantitative,
+                values.iter().map(|v| FieldValue::Numeric(*v)).collect(),
+            ),
+        ]);
+        let plot = PlotArea { x: 50.0, y: 30.0, width: 300.0, height: 200.0 };
+        let (_, y_scale) = StripChart::build_scales(spec, &data, &plot).unwrap();
+        y_scale.domain()
+    }
+
+    #[test]
+    fn test_strip_domain_policy_explicit_max_respected() {
+        // 显式 axis.y.max 优先（声明 < 数据 max = 截断语义）
+        let spec = strip_spec_with_y_axis(Some(crate::spec::AxisStyle {
+            max: Some(25.0),
+            ..Default::default()
+        }));
+        assert_eq!(strip_y_domain(&spec, &[10.0, 30.0]), (10.0, 25.0));
+    }
+
+    #[test]
+    fn test_strip_domain_policy_default_nice_ladder() {
+        // 缺省 nice 开：数据 max 27 → 档位上界 30
+        let spec = strip_spec_with_y_axis(None);
+        assert_eq!(strip_y_domain(&spec, &[10.0, 27.0]), (10.0, 30.0));
+    }
+
+    #[test]
+    fn test_strip_domain_policy_exact_tier_headroom_fallback() {
+        // 数据 max 恰在档位上（30）→ ×1.1 兜底 33
+        let spec = strip_spec_with_y_axis(None);
+        assert!((strip_y_domain(&spec, &[10.0, 30.0]).1 - 33.0).abs() < 1e-9);
+        // 对照：nice=false → 精确数据 max（v5 前行为）
+        let exact = strip_spec_with_y_axis(Some(crate::spec::AxisStyle {
+            nice: Some(false),
+            ..Default::default()
+        }));
+        assert_eq!(strip_y_domain(&exact, &[10.0, 30.0]), (10.0, 30.0));
     }
 }

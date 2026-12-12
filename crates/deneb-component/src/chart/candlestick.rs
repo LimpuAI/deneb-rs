@@ -54,7 +54,7 @@ impl CandlestickChart {
         let plot_area = &layout.plot_area;
 
         // 4. 构建 Scale
-        let (x_scale, y_scale) = Self::build_scales(&candles, plot_area)?;
+        let (x_scale, y_scale) = Self::build_scales(spec, &candles, plot_area)?;
 
         // 5. 生成渲染指令
         let mut layers = RenderLayers::new();
@@ -65,7 +65,7 @@ impl CandlestickChart {
 
         // 网格层
         if let Some(y_axis) = &layout.y_axis {
-            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(theme, &y_axis.tick_positions, plot_area));
+            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(spec, theme, &y_axis.tick_positions, plot_area));
         }
 
         // 数据层
@@ -213,6 +213,7 @@ impl CandlestickChart {
 
     /// 构建比例尺
     fn build_scales(
+        spec: &ChartSpec,
         candles: &[Candle],
         plot_area: &PlotArea,
     ) -> Result<(BandScale, LinearScale), ComponentError> {
@@ -239,6 +240,10 @@ impl CandlestickChart {
         }
 
         // K 线图 Y 轴不从 0 开始（位置编码）
+        // v5 nice-domain 面：域上界策略单源（显式 axis.y.max / nice
+        // 档位 headroom——与布局轴刻度同一策略；candlestick 数据 max =
+        // 各 K 线 high 峰值）
+        let max = crate::layout::resolve_y_domain_max(spec, max);
         let y_scale = LinearScale::new(
             min,
             max,
@@ -558,5 +563,82 @@ mod tests {
         let title_layer = output.layers.get_layer(LayerKind::Title);
         assert!(title_layer.is_some());
         assert!(!title_layer.unwrap().commands.is_empty());
+    }
+
+    // ---- candlestick y 域策略钉（scale 与布局刻度两侧同策略）----
+
+    fn candle_spec_with_y_axis(y_axis: Option<crate::spec::AxisStyle>) -> ChartSpec {
+        ChartSpec::builder()
+            .mark(Mark::Candlestick)
+            .encoding(
+                Encoding::new()
+                    .x(Field::nominal("date"))
+                    .y(Field::quantitative("close"))
+                    .open(Field::quantitative("open"))
+                    .high(Field::quantitative("high"))
+                    .low(Field::quantitative("low"))
+                    .close(Field::quantitative("close")),
+            )
+            .axis_config(crate::spec::AxisConfig {
+                x: None,
+                y: y_axis,
+                grid: None,
+            })
+            .width(400.0)
+            .height(300.0)
+            .build()
+            .unwrap()
+    }
+
+    fn candle_plot() -> PlotArea {
+        PlotArea { x: 50.0, y: 30.0, width: 300.0, height: 200.0 }
+    }
+
+    #[test]
+    fn test_candlestick_domain_policy_explicit_max_respected() {
+        // 显式 axis.y.max 优先（声明 < high 峰值 = 截断语义）
+        let spec = candle_spec_with_y_axis(Some(crate::spec::AxisStyle {
+            max: Some(120.0),
+            ..Default::default()
+        }));
+        let candles = vec![Candle {
+            label: "Mon".to_string(),
+            open: 100.0,
+            high: 125.0,
+            low: 95.0,
+            close: 110.0,
+        }];
+        let (_, y_scale) = CandlestickChart::build_scales(&spec, &candles, &candle_plot()).unwrap();
+        assert_eq!(y_scale.domain(), (95.0, 120.0));
+    }
+
+    #[test]
+    fn test_candlestick_domain_policy_default_nice_ladder() {
+        // 缺省 nice 开：high 峰值 115 → 档位上界 120（nice_step(23)=20）
+        let spec = candle_spec_with_y_axis(None);
+        let candles = vec![Candle {
+            label: "Mon".to_string(),
+            open: 100.0,
+            high: 115.0,
+            low: 95.0,
+            close: 110.0,
+        }];
+        let (_, y_scale) = CandlestickChart::build_scales(&spec, &candles, &candle_plot()).unwrap();
+        assert_eq!(y_scale.domain(), (95.0, 120.0));
+    }
+
+    #[test]
+    fn test_candlestick_domain_policy_exact_tier_headroom_fallback() {
+        // high 峰值恰在档位上（100，档位 20）→ ×1.1 兜底 110
+        let spec = candle_spec_with_y_axis(None);
+        let candles = vec![Candle {
+            label: "Mon".to_string(),
+            open: 90.0,
+            high: 100.0,
+            low: 85.0,
+            close: 95.0,
+        }];
+        let (_, y_scale) = CandlestickChart::build_scales(&spec, &candles, &candle_plot()).unwrap();
+        assert!((y_scale.domain().1 - 110.0).abs() < 1e-9);
     }
 }

@@ -1,4 +1,49 @@
-/// deneb-viz WIT world definition (v4 — shared drawing vocabulary)
+/// deneb-viz WIT world definition (v5 — chart style surface)
+///
+/// 演进规则:v5 是当前契约面;首个外部消费方接入后即冻结——此后字段增删
+/// 走 v6(新 world 版本),禁止在已发布版本上就地扩面。v5 新增字段一律
+/// `option<>`,缺省 = v4 行为。
+///
+/// v5 变更(相对 v4):
+/// - chart-spec 增可选样式面:`series-style`(per-series 颜色/线宽/虚线/
+///   填充图案/填充不透明度 `fill-opacity` 0-1,按 color encoding 字段值匹配,
+///   `"*"` 通配单系列)、`reference-lines`(x/y 参考线,value 支持数值与
+///   `now`(数据最大 x/y),dashed/solid 线型 + 可选 label;非交互件,不入
+///   hit-regions)、`axis-config`(x/y 轴 show/position(left|right|top|bottom)/
+///   format 前缀后缀模板如 "{} KPA",`{}` 占位刻度值;`max` y 值域上限覆盖;
+///   `nice` y nice-domain 开关——数据 max 向上取整刻度档位,恰在档位时
+///   ×1.1 headroom 兜底,缺省开)
+/// - chart-spec 增可选标注/布局面:`value-labels`(柱/线数值标注,Annotation
+///   层非交互件)、`bar-radius`(柱圆角覆盖)、`margin`(per-chart 边距覆盖 —
+///   sparkline 极小边距)、`legend`(None = ≥2 系列自动 / Some(false) 恒隐 /
+///   Some(true) 恒显)、`font-size`(轴刻度/标签字号覆盖)、`live`(true =
+///   update-data 不重播入场,数据直切 — 实时推送无闪跳)、
+///   `interpolate`(line/area 路径插值词表 linear|monotone|step|basis,
+///   缺省 linear 直连)
+/// - chart-spec 增可选 `bar-mode`(bar + color 多系列带内布局:stack 堆叠
+///   缺省 — Vega-Lite bar+color 缺省语义,单系列类目占满整带;group 显式
+///   分组 = 带内按系列数均分子带)
+/// - series-style 增 `pattern-cap`(填充图案帽段占比 0-1:hatch 自柱顶
+///   覆盖该比例,柱体其余段实色;None/1 = 整柱图案 — 分段填充基础原语)
+/// - axis-style 增 `number-format`(d3-format 子集刻度数值格式符:`,` 千分位
+///   / `.Nf` 小数位 / `~` 去尾零 / `s` SI 缩写 / `%`,与 `{}` 模板正交组合)、
+///   `title`(轴标题:空串隐藏 field-name 回落,非空覆盖文本)、
+///   `band-padding`(类目 band 内边距覆盖 0-0.6,bar 柱宽随带缩放)
+/// - 显式 `axis.max` 声明时刻度钳制在值域内(越域刻度不再外插出绘图区)
+/// - series-style 增 `point`(顶点标记显隐开关:None = 既有隐式判据——line
+///   ≤200 点画标记、area 恒不画;false 显式关;true 强制开——line/area 同享,
+///   Vega-Lite mark.point 语义)、`pattern-color`(填充图案线墨色;None =
+///   系列色——线墨与体色可分离)、`pattern-spacing`(图案线间距 px;None =
+///   既有自适度)
+/// - axis-style 增 `values`(显式刻度值列表,Vega-Lite axis.values:声明即
+///   取代 nice 刻度梯,值域扩至覆盖声明值)、`group-padding`(group 子带
+///   内边距 0-0.6,Vega-Lite xOffset 比例尺 paddingInner 同源——子带间隙
+///   = 带宽 ×p,组内柱宽随带收窄;None = 子带无间隙)
+/// - theme 增 `grid-dash`(网格虚线节律;None = 实线)
+/// - 会话形状不变:constructor + 六方法零增删;canvas 词汇表仍 2.1.0
+///   (dash/gradient 既有能力,零 canvas 侧变更)
+/// - grid-style 增 `x`/`y`(每轴网格可见性:None = 随全局 `show`,显式声明恒胜全局;
+///   缺省全显 = 既有行为)
 ///
 /// v4 变更(相对 v3,canvas@2.1.0 窗口):
 /// - 绘制词汇表升级至 `echodawn:canvas@2.1.0/draw`(Tier2 七通道/多轨道/
@@ -19,7 +64,7 @@
 /// - hit-region 附带 datum 数据(tooltip);hit-regions 移出 layer(v1 每层重复的修复)
 /// - theme record 注入(修复 v1 spec.theme 被忽略、wasm 路径硬编码 DefaultTheme)
 /// - 移除自由函数 render/hit-test(resource 方法取代;宿主侧 AABB 命中)
-package deneb:viz@4.0.0;
+package deneb:viz@5.0.0;
 
 interface data-parser {
     record schema-field {
@@ -102,6 +147,8 @@ interface chart-renderer {
         label-font-size: f64,
         tick-font-size: f64,
         margin: margin,
+        /// 网格虚线节律(线段/间隙交替,px;None = 实线 — 向后兼容)
+        grid-dash: option<list<f64>>,
     }
 
     // ---- 入场编排(per-item 编排在提供方插值,总时长由宿主 clip 决定) ----
@@ -132,6 +179,194 @@ interface chart-renderer {
         height: f64,
         title: option<string>,
         animation: option<animation-config>,
+        // ---- v5 样式面(全部可选;缺省 = 主题默认) ----
+        /// per-series 样式覆盖(按 color encoding 字段值匹配;"*" 通配单系列)
+        series-style: list<series-style>,
+        /// 参考线(x/y;非交互件 — 不入 hit-regions)
+        reference-lines: list<reference-line>,
+        /// 轴配置(show/position/format)
+        axis-config: option<axis-config>,
+        // ---- v5 标注/布局面 ----
+        /// 数值标注(presence = show;柱/线消费;Annotation 层非交互件)
+        value-labels: option<value-labels-config>,
+        /// 柱圆角覆盖(px;None = 组件默认 4px)
+        bar-radius: option<f64>,
+        /// per-chart 边距覆盖(None = 主题 margin;sparkline 传极小值)
+        margin: option<margin>,
+        /// 图例显隐(None = ≥2 系列自动;false 恒隐;true 恒显)
+        legend: option<bool>,
+        /// 轴刻度/标签字号覆盖(px;None = 主题档)
+        font-size: option<f64>,
+        /// 实时模式(true = update-data 不重播入场,数据直切;缺省 false
+        /// — 非逐字节兼容行为保持)
+        live: option<bool>,
+        /// line/area 路径插值词表(缺省 linear 折线直连)
+        interpolate: option<interpolate-method>,
+        /// bar + color 多系列带内布局(缺省 stack = Vega-Lite bar+color
+        /// 缺省堆叠;group = 带内按系列数均分子带)
+        bar-mode: option<bar-mode>,
+    }
+
+    // ---- 路径插值词表 ----
+
+    /// line/area 路径插值闭集(Vega-Lite interpolate 子集)
+    enum interpolate-method {
+        /// 采样点直连(缺省)
+        linear,
+        /// Fritsch-Carlson 单调三次样条(过点、零过冲)
+        monotone,
+        /// 阶梯(step-after:x 先行 y 后至)
+        step,
+        /// 均匀三次 B 样条(d3 curveBasis 语义,不过点)
+        basis,
+    }
+
+    /// bar + color 多系列带内布局闭集
+    enum bar-mode {
+        /// 同类目系列纵向堆叠(缺省;单系列类目占满整带)
+        stack,
+        /// 同类目系列横向分组(带内按系列数均分子带)
+        group,
+    }
+
+    // ---- v5 标注面类型 ----
+
+    /// 数值标注配置(v5;presence 即 show)
+    record value-labels-config {
+        /// 气泡底(圆角矩形 + 反色文字);false = 纯文字
+        bubble: bool,
+        /// 覆盖色(bubble = 气泡底色,文字取主题背景;plain = 文字色;
+        /// 缺省前景色)
+        color: option<string>,
+        /// 数值模板,`{}` 占位数值(如 "${}")
+        format: option<string>,
+        /// 字号覆盖(None = spec.font-size ∨ 主题 tick 档)
+        font-size: option<f64>,
+        /// 气泡内边距覆盖(px;None = 字号派生档 fs*0.35,min 3)
+        padding: option<f64>,
+        /// 仅标注指定系列(color encoding 字段值精确匹配;None = 全系列 —
+        /// 单系列标注:多系列图只给声明系列出数值标注)
+        only: option<string>,
+    }
+
+    // ---- v5 样式面类型 ----
+
+    /// 填充图案闭集(solid 缺省;hatch 45° 平行线近似,仅 bar 消费)
+    enum fill-pattern {
+        solid,
+        hatch,
+    }
+
+    record series-style {
+        /// color encoding 字段值匹配键;"*" = 任意系列(单系列图表唯一入口)
+        field-value: string,
+        /// 覆盖 palette 槽位色
+        color: option<string>,
+        /// 覆盖主题默认线宽(px;line/area 描边消费)
+        stroke-width: option<f64>,
+        /// 虚线节律(px;None = 实线;line/area 描边消费)
+        dash: option<list<f64>>,
+        /// 填充图案(当前 bar 消费 hatch)
+        pattern: option<fill-pattern>,
+        /// 填充不透明度(0-1;None = 1;bar 柱体/area 面填充消费,描边不受
+        /// 影响,hatch 淡底与该值相乘)
+        fill-opacity: option<f64>,
+        /// 填充图案帽段占比(0-1;hatch 自柱顶覆盖该比例、柱体其余段实色;
+        /// None/1 = 整柱图案 — 分段填充原语:实色主体 + 图案帽段)
+        pattern-cap: option<f64>,
+        /// 顶点标记显隐开关(Vega-Lite mark.point):None = 既有隐式判据
+        /// (line ≤200 点画标记;area 恒不画);false 显式关;true 强制开
+        /// (低密度无标记线/高密度带标记线都可声明;line/area 同享)
+        point: option<bool>,
+        /// 填充图案线墨色(hatch 斜线段;None = 系列色——图案墨与体色分离:
+        /// 淡底柱体 + 亮墨斜纹一次声明可达)
+        pattern-color: option<string>,
+        /// 填充图案线间距(px;None = 既有自适度——(w+h)/200 下限 6)
+        pattern-spacing: option<f64>,
+    }
+
+    /// 参考线取值:number = 轴数据坐标;now = 数据最大值(x 轴取最大 x)
+    variant reference-value {
+        number(f64),
+        now,
+    }
+
+    enum reference-axis {
+        x,
+        y,
+    }
+
+    enum reference-line-style {
+        dashed,
+        solid,
+    }
+
+    record reference-line {
+        axis: reference-axis,
+        value: reference-value,
+        style: reference-line-style,
+        /// 覆盖前景色(缺省 foreground)
+        color: option<string>,
+        /// 可选标签(绘制在线端)
+        label: option<string>,
+    }
+
+    enum axis-position {
+        left,
+        right,
+        top,
+        bottom,
+    }
+
+    record axis-style {
+        /// 隐藏/显示轴线+刻度+标签(grid 不受影响)
+        show: option<bool>,
+        /// 轴位置(缺省 x=bottom / y=left)
+        position: option<axis-position>,
+        /// 刻度标签模板,`{}` 占位刻度值(如 "{} KPA")
+        format: option<string>,
+        /// 轴值域上限覆盖(数据坐标;当前 y 轴消费。声明 < 数据 max
+        /// 时域截断)
+        max: option<f64>,
+        /// nice-domain 开关(当前 y 轴消费)。缺省(缺字段/true)开:
+        /// 值域上限向刻度档位向上取整,恰在档位时 ×1.1 headroom 兜底;
+        /// false = 精确数据 max(v5 前行为)
+        nice: option<bool>,
+        /// 刻度数值格式符(d3-format 子集:`,` 千分位 / `.N` 小数位 /
+        /// `~` 去尾零 / `s` SI 缩写 / `%`;与 format 模板正交——标签 =
+        /// 模板.replace("{}", 本格式符渲染值);None = 既有缺省渲染)
+        number-format: option<string>,
+        /// 轴标题(空串 = 隐藏标题、禁 field-name 回落;非空 = 覆盖标题
+        /// 文本;None = 既有行为:字段 title ∨ 字段名)
+        title: option<string>,
+        /// 类目 band 内边距覆盖(0-0.6;d3 paddingInner 语义——band 宽 =
+        /// step ×(1-padding);None = 组件缺省 0.3。当前 bar x 带消费)
+        band-padding: option<f64>,
+        /// 显式刻度值列表(Vega-Lite axis.values:数值轴;声明即取代 nice
+        /// 刻度梯——标签面 number-format/format 模板照常组合;值域扩至
+        /// 覆盖声明值;None/空 = 既有刻度梯)
+        values: option<list<f64>>,
+        /// group 子带内边距(0-0.6;Vega-Lite xOffset 比例尺 paddingInner
+        /// 同源——组内子带间隙合计 = 带宽 ×p、均分于子带间;None = 子带
+        /// 无间隙。当前 bar group 模式消费)
+        group-padding: option<f64>,
+    }
+
+    record axis-config {
+        x: option<axis-style>,
+        y: option<axis-style>,
+        /// 网格可见性(show=false 全隐网格线;None = 显示 — 轴件显隐独立)
+        grid: option<grid-style>,
+    }
+
+    /// 网格样式(v5 标注/布局面;虚线节律走 theme.grid-dash)
+    /// 每轴网格可见性(x = x 刻度竖线 / y = y 刻度横线,直角坐标系;
+    /// radar 同心环不属轴网格不受本词表约束):None = 随全局 `show`;
+    /// 显式声明恒胜全局(`show:false` + `y:true` = 只留水平网格)。
+    record grid-style {
+        show: option<bool>,
+        x: option<bool>,
+        y: option<bool>,
     }
 
     // ---- 有状态会话 ----

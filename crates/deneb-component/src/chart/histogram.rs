@@ -70,7 +70,7 @@ impl HistogramChart {
 
         // 5. 构建 Scale
         let x_scale = Self::build_x_scale(&bins, plot_area);
-        let y_scale = Self::build_y_scale(&bins, plot_area);
+        let y_scale = Self::build_y_scale(spec, &bins, plot_area);
 
         // 6. 生成渲染指令
         let mut layers = RenderLayers::new();
@@ -81,7 +81,7 @@ impl HistogramChart {
 
         // 网格层
         if let Some(y_axis) = &layout.y_axis {
-            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(theme, &y_axis.tick_positions, plot_area));
+            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(spec, theme, &y_axis.tick_positions, plot_area));
         }
 
         // 数据层（柱子）
@@ -198,9 +198,13 @@ impl HistogramChart {
     }
 
     /// Y 轴 LinearScale，从 0 开始（直方图必须）
-    fn build_y_scale(bins: &[Bin], plot_area: &PlotArea) -> LinearScale {
+    fn build_y_scale(spec: &ChartSpec, bins: &[Bin], plot_area: &PlotArea) -> LinearScale {
         let max_count = bins.iter().map(|b| b.count).max().unwrap_or(0) as f64;
         let max_count = max_count.max(1.0);
+        // v5 nice-domain 面：域上界策略单源（显式 axis.y.max / nice
+        // 档位 headroom——与布局轴刻度同一策略；histogram 数据 max = 峰值
+        // 分箱计数）
+        let max_count = crate::layout::resolve_y_domain_max(spec, max_count);
 
         LinearScale::new(
             0.0,
@@ -423,5 +427,60 @@ mod tests {
         assert!(result.layers.get_layer(LayerKind::Grid).is_some());
         assert!(result.layers.get_layer(LayerKind::Axis).is_some());
         assert!(result.layers.get_layer(LayerKind::Data).is_some());
+    }
+
+    // ---- histogram y 域策略钉（scale 与布局刻度两侧同策略）----
+
+    fn hist_spec_with_y_axis(y_axis: Option<crate::spec::AxisStyle>) -> ChartSpec {
+        ChartSpec::builder()
+            .mark(Mark::Histogram)
+            .encoding(
+                Encoding::new()
+                    .x(Field::quantitative("value"))
+                    .y(Field::quantitative("dummy")),
+            )
+            .axis_config(crate::spec::AxisConfig {
+                x: None,
+                y: y_axis,
+                grid: None,
+            })
+            .width(400.0)
+            .height(300.0)
+            .build()
+            .unwrap()
+    }
+
+    fn hist_plot() -> PlotArea {
+        PlotArea { x: 50.0, y: 30.0, width: 300.0, height: 200.0 }
+    }
+
+    #[test]
+    fn test_histogram_domain_policy_explicit_max_respected() {
+        // 显式 axis.y.max 优先（声明 < 峰值计数 = 截断语义）
+        let spec = hist_spec_with_y_axis(Some(crate::spec::AxisStyle {
+            max: Some(40.0),
+            ..Default::default()
+        }));
+        let bins = vec![Bin { left: 0.0, right: 1.0, count: 60 }];
+        let y_scale = HistogramChart::build_y_scale(&spec, &bins, &hist_plot());
+        assert_eq!(y_scale.domain(), (0.0, 40.0));
+    }
+
+    #[test]
+    fn test_histogram_domain_policy_default_nice_ladder() {
+        // 缺省 nice 开：峰值计数 9 → 档位上界 10
+        let spec = hist_spec_with_y_axis(None);
+        let bins = vec![Bin { left: 0.0, right: 1.0, count: 9 }];
+        let y_scale = HistogramChart::build_y_scale(&spec, &bins, &hist_plot());
+        assert_eq!(y_scale.domain(), (0.0, 10.0));
+    }
+
+    #[test]
+    fn test_histogram_domain_policy_exact_tier_headroom_fallback() {
+        // 峰值计数恰在档位上（5）→ ×1.1 兜底 5.5
+        let spec = hist_spec_with_y_axis(None);
+        let bins = vec![Bin { left: 0.0, right: 1.0, count: 5 }];
+        let y_scale = HistogramChart::build_y_scale(&spec, &bins, &hist_plot());
+        assert!((y_scale.domain().1 - 5.5).abs() < 1e-9);
     }
 }

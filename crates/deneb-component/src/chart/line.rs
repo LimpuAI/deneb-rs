@@ -2,13 +2,13 @@
 //!
 //! 将 ChartSpec 和 DataTable 渲染为折线图的 Canvas 指令。
 
-use crate::layout::{compute_layout, PlotArea};
-use crate::spec::ChartSpec;
-use crate::theme::Theme;
 use crate::chart::ChartOutput;
 use crate::error::ComponentError;
-use deneb_core::*;
+use crate::layout::{compute_layout, PlotArea};
+use crate::spec::ChartSpec;
+use crate::theme::{DefaultTheme, Theme};
 use deneb_core::algorithm::lttb;
+use deneb_core::*;
 use std::collections::HashMap;
 
 /// Scale wrapper enum for dynamic dispatch
@@ -74,23 +74,55 @@ impl LineChart {
         // 5. 为每个系列生成折线路径
         let palette = theme.palette(series.len().max(1));
         let mut line_commands = Vec::new();
+        let mut legend_colors = Vec::new();
         let mut all_hit_regions = Vec::new();
+        let mut value_label_anchors = Vec::new();
 
-        for (series_idx, (_series_key, series_data)) in series.iter().enumerate() {
-            let color = palette.get(series_idx % palette.len())
-                .unwrap_or(&palette[0]);
+        for (series_idx, (series_key, series_data)) in series.iter().enumerate() {
+            let palette_color = palette
+                .get(series_idx % palette.len())
+                .unwrap_or(&palette[0])
+                .clone();
+            // v5 per-series 样式覆盖(color encoding 字段值匹配,"*" 通配)
+            let style = spec.series_style_for(series_key.as_deref());
+            let color = style
+                .and_then(|s| s.color.clone())
+                .unwrap_or_else(|| palette_color.clone());
+            let stroke_width = style
+                .and_then(|s| s.stroke_width)
+                .unwrap_or_else(|| theme.default_stroke_width());
+            let dash = style.and_then(|s| s.dash.clone());
+            legend_colors.push(color.clone());
 
             // 映射数据到像素坐标
-            let points = Self::map_data_to_points(
-                series_data,
-                data,
-                &x_scale,
-                &y_scale,
-                spec,
-            )?;
+            let points = Self::map_data_to_points(series_data, data, &x_scale, &y_scale, spec)?;
 
             if points.is_empty() {
                 continue;
+            }
+
+            // 数值标注锚点(点上方;≤200 点/系列 — 与顶点标记同判据)
+            if spec.value_labels.is_some() {
+                let y_values: Option<&Column> = spec
+                    .encoding
+                    .y
+                    .as_ref()
+                    .and_then(|f| data.get_column(&f.name));
+                if points.len() <= 200 {
+                    for (i, &(x, y)) in points.iter().enumerate() {
+                        let Some(y_col) = y_values else { break };
+                        let Some(value) = y_col.get(series_data[i]).and_then(|v| v.as_numeric())
+                        else {
+                            continue;
+                        };
+                        value_label_anchors.push(super::shared::ValueLabelAnchor {
+                            x,
+                            y: y - stroke_width / 2.0 - 2.0,
+                            value,
+                            series: series_key.clone(),
+                        });
+                    }
+                }
             }
 
             // 降采样（如果数据点超过 10000）
@@ -100,27 +132,32 @@ impl LineChart {
                 points.clone()
             };
 
-            // 生成折线路径(monotone cubic 平滑 — Fritsch-Carlson 零过冲)
+            // 生成折线路径(v5 interpolate 面:linear 直连缺省 / monotone
+            // 单调样条 / step 阶梯 / basis B 样条——插值器单源 interpolate.rs)
             let line_cmd = Self::generate_line_path(
                 &downsampled_points,
-                color,
-                theme.default_stroke_width(),
+                &color,
+                stroke_width,
+                dash,
+                spec.interpolate.unwrap_or(crate::spec::Interpolate::Linear),
             );
             line_commands.push(line_cmd);
 
             // 生成 HitRegion(全局索引从当前累计长度起算 — 命令身份关联键)
             let base = all_hit_regions.len();
-            let hit_regions = Self::generate_hit_regions(
-                &points,
-                series_idx,
-                data,
-            );
+            let hit_regions = Self::generate_hit_regions(&points, series_idx, data);
             all_hit_regions.extend(hit_regions);
 
             // 顶点标记(命令身份:id = 全局 hit-region index;宿主对
-            // per-point hover 效果按 id 采样渲染,零 wasm 调用)。
-            // >200 点跳过 — 视觉噪声(降采样场景同样不画)
-            if points.len() <= 200 {
+            // per-point hover 效果按 id 采样渲染,零 wasm 调用)。v5
+            // series.point 显隐开关(Vega-Lite mark.point):None = 既有隐式
+            // 判据(>200 点跳过 — 视觉噪声,降采样场景同样不画);false 显式
+            // 关;true 强制开
+            let show_points = match style.and_then(|s| s.point) {
+                Some(v) => v,
+                None => points.len() <= 200,
+            };
+            if show_points {
                 let white = theme.background_color().to_string();
                 for (i, &(x, y)) in points.iter().enumerate() {
                     line_commands.push(DrawCmd::Circle {
@@ -128,18 +165,54 @@ impl LineChart {
                         cy: y,
                         r: 2.5,
                         fill: Some(FillStyle::Color(color.to_string())),
-                        stroke: Some(StrokeStyle::WithWidth { color: white.clone(), width: 1.0 }),
+                        stroke: Some(StrokeStyle::WithWidth {
+                            color: white.clone(),
+                            width: 1.0,
+                        }),
                         id: Some((base + i) as u32),
                     });
                 }
             }
         }
 
-        // 6. 生成轴指令（grid + axis layers）
-        let (grid_commands, axis_commands) = super::shared::render_cartesian_grid_and_axes(
-            &layout,
+        // 6. 参考线(v5 样式面)— Annotation 层,非交互件不入 hit-regions
+        let x_max = spec
+            .encoding
+            .x
+            .as_ref()
+            .and_then(|f| data.get_column(&f.name))
+            .and_then(|col| Self::get_numeric_range(col).ok())
+            .map(|(_, max)| max);
+        let y_max = spec
+            .encoding
+            .y
+            .as_ref()
+            .and_then(|f| data.get_column(&f.name))
+            .and_then(|col| Self::get_numeric_range(col).ok())
+            .map(|(_, max)| max);
+        let mut annotation_commands = super::shared::render_reference_lines(
+            spec,
             theme,
+            &layout.plot_area,
+            x_max,
+            y_max,
+            |v| x_scale.map(v),
+            |v| y_scale.map(v),
         );
+        // 数值标注(v5 标注面)— 同入 Annotation 层,非交互件
+        annotation_commands.extend_commands(
+            super::shared::render_value_labels(
+                spec,
+                theme,
+                &layout.plot_area,
+                &value_label_anchors,
+            )
+            .semantic,
+        );
+
+        // 7. 生成轴指令（grid + axis layers）
+        let (grid_commands, axis_commands) =
+            super::shared::render_cartesian_grid_and_axes(spec, &layout, theme);
 
         // 7. 生成标题指令
         // 8. 生成背景指令
@@ -157,24 +230,32 @@ impl LineChart {
         // Axis 层
         layers.update_layer(LayerKind::Axis, axis_commands);
 
+        // Annotation 层(参考线)
+        layers.update_layer(LayerKind::Annotation, annotation_commands);
+
         // Data 层
         let data_output = RenderOutput::from_commands(line_commands);
         layers.update_layer(LayerKind::Data, data_output);
 
         // Title 层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &layout.plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &layout.plot_area),
+            );
         }
 
-        // Legend 层(多系列;T26)
-        if series.len() >= 2 {
-            let labels: Vec<String> = series.iter().map(|(k, _)| k.clone().unwrap_or_default()).collect();
-            let colors: Vec<String> = (0..series.len())
-                .map(|i| palette.get(i % palette.len()).unwrap_or(&palette[0]).clone())
+        // Legend 层(v5 legend 面:None = ≥2 系列自动,false 恒隐,true 恒显;
+        // T26;v5 per-series 颜色覆盖同步进图例)
+        if spec.legend_visible(series.len()) {
+            let labels: Vec<String> = series
+                .iter()
+                .map(|(k, _)| k.clone().unwrap_or_default())
                 .collect();
+            let colors = legend_colors;
             layers.update_layer(
                 LayerKind::Legend,
-                super::shared::render_legend(theme, &labels, &colors, &layout.plot_area),
+                super::shared::render_legend(spec, theme, &labels, &colors, &layout.plot_area),
             );
         }
 
@@ -244,26 +325,34 @@ impl LineChart {
         plot_area: &PlotArea,
         data: &DataTable,
     ) -> Result<NumericScale, ComponentError> {
-        let x_field = spec.encoding.x.as_ref()
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.x is required".to_string(),
             })?;
 
-        let column = data.get_column(&x_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", x_field.name),
-            })?;
+        let column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", x_field.name),
+                })?;
 
         let (min, max) = Self::get_numeric_range(column)?;
 
         let range = (plot_area.x, plot_area.x + plot_area.width);
 
         let scale = match x_field.data_type {
-            DataType::Quantitative => NumericScale::Linear(LinearScale::new(min, max, range.0, range.1)),
+            DataType::Quantitative => {
+                NumericScale::Linear(LinearScale::new(min, max, range.0, range.1))
+            }
             DataType::Temporal => NumericScale::Time(TimeScale::new(min, max, range.0, range.1)),
-            _ => return Err(ComponentError::InvalidConfig {
-                reason: format!("x axis does not support {:?} type", x_field.data_type),
-            }),
+            _ => {
+                return Err(ComponentError::InvalidConfig {
+                    reason: format!("x axis does not support {:?} type", x_field.data_type),
+                })
+            }
         };
 
         Ok(scale)
@@ -275,21 +364,30 @@ impl LineChart {
         plot_area: &PlotArea,
         data: &DataTable,
     ) -> Result<NumericScale, ComponentError> {
-        let y_field = spec.encoding.y.as_ref()
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.y is required".to_string(),
             })?;
 
-        let column = data.get_column(&y_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", y_field.name),
-            })?;
+        let column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", y_field.name),
+                })?;
 
         let (min, max) = Self::get_numeric_range(column)?;
 
         let range = (plot_area.y + plot_area.height, plot_area.y); // Y 轴翻转
 
-        Ok(NumericScale::Linear(LinearScale::new(min, max, range.0, range.1)))
+        // v5 nice-domain 面：域上界策略单源（与布局轴刻度同策略）
+        let max = crate::layout::resolve_y_domain_max(spec, max);
+
+        Ok(NumericScale::Linear(LinearScale::new(
+            min, max, range.0, range.1,
+        )))
     }
 
     /// 获取数值列的范围
@@ -334,13 +432,11 @@ impl LineChart {
 
             // 排序：按 key 的字母顺序
             let mut sorted_groups: Vec<_> = groups.into_iter().collect();
-            sorted_groups.sort_by(|a, b| {
-                match (a.0.as_ref(), b.0.as_ref()) {
-                    (Some(ka), Some(kb)) => ka.cmp(kb),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                }
+            sorted_groups.sort_by(|a, b| match (a.0.as_ref(), b.0.as_ref()) {
+                (Some(ka), Some(kb)) => ka.cmp(kb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
             });
 
             sorted_groups
@@ -358,46 +454,60 @@ impl LineChart {
         y_scale: &NumericScale,
         spec: &ChartSpec,
     ) -> Result<Vec<(f64, f64)>, ComponentError> {
-        let x_field = spec.encoding.x.as_ref()
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.x is required".to_string(),
             })?;
 
-        let y_field = spec.encoding.y.as_ref()
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.y is required".to_string(),
             })?;
 
-        let x_column = data.get_column(&x_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", x_field.name),
-            })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", x_field.name),
+                })?;
 
-        let y_column = data.get_column(&y_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", y_field.name),
-            })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", y_field.name),
+                })?;
 
         let mut points = Vec::new();
 
         for &i in row_indices {
-            let x_value = x_column.values.get(i)
+            let x_value = x_column
+                .values
+                .get(i)
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("row index {} out of bounds", i),
                 })?;
 
-            let y_value = y_column.values.get(i)
+            let y_value = y_column
+                .values
+                .get(i)
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("row index {} out of bounds", i),
                 })?;
 
-            let x_num = x_value.as_numeric()
+            let x_num = x_value
+                .as_numeric()
                 .or_else(|| x_value.as_timestamp())
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("x value at row {} is not numeric", i),
                 })?;
 
-            let y_num = y_value.as_numeric()
+            let y_num = y_value
+                .as_numeric()
                 .or_else(|| y_value.as_timestamp())
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("y value at row {} is not numeric", i),
@@ -412,11 +522,13 @@ impl LineChart {
         Ok(points)
     }
 
-    /// 生成折线路径
+    /// 生成折线路径(插值词消费单源 super::interpolate)
     fn generate_line_path(
         points: &[(f64, f64)],
         color: &str,
         stroke_width: f64,
+        dash: Option<Vec<f64>>,
+        method: crate::spec::Interpolate,
     ) -> DrawCmd {
         if points.is_empty() {
             // 空路径
@@ -427,7 +539,7 @@ impl LineChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-};
+            };
         }
 
         if points.len() == 1 {
@@ -439,23 +551,20 @@ impl LineChart {
                 fill: Some(FillStyle::Color(color.to_string())),
                 stroke: None,
                 id: None,
-};
-        }
-
-        let mut segments = Vec::new();
-        segments.push(PathSegment::MoveTo(points[0].0, points[0].1));
-        for &(x, y) in &points[1..] {
-            segments.push(PathSegment::LineTo(x, y));
+            };
         }
 
         DrawCmd::Path {
-            segments,
+            segments: super::interpolate::interpolate_segments(points, method),
             fill: None,
-            stroke: Some(StrokeStyle::Color(color.to_string())),
-            dash: None,
+            stroke: Some(StrokeStyle::WithWidth {
+                color: color.to_string(),
+                width: stroke_width,
+            }),
+            dash,
             line_cap: None,
             id: None,
-}
+        }
     }
 
     /// 生成命中测试区域
@@ -468,7 +577,8 @@ impl LineChart {
 
         for (i, &(x, y)) in points.iter().enumerate() {
             // 获取该行的数据值
-            let row_data: Vec<FieldValue> = data.columns
+            let row_data: Vec<FieldValue> = data
+                .columns
                 .iter()
                 .filter_map(|col| col.values.get(i).cloned())
                 .collect();
@@ -489,75 +599,6 @@ impl LineChart {
     }
 }
 
-#[cfg(test)]
-/// Fritsch-Carlson monotone cubic 插值 — 切线限制保证零过冲。
-///
-/// 逐段斜率取相邻割线斜率均值,极值点(斜率变号)切线归零,再以
-/// alpha²+beta² ≤ 9 约束收紧 — 数学保证曲线不越过数据点包络。
-/// <3 点退化为直线段。
-fn monotone_segments(points: &[(f64, f64)]) -> Vec<PathSegment> {
-    let n = points.len();
-    if n < 3 {
-        let mut segs = Vec::with_capacity(n.max(1));
-        if let Some(&(x, y)) = points.first() {
-            segs.push(PathSegment::MoveTo(x, y));
-            for &(x, y) in &points[1..] {
-                segs.push(PathSegment::LineTo(x, y));
-            }
-        }
-        return segs;
-    }
-
-    // 割线斜率
-    let dx: Vec<f64> = (0..n - 1).map(|i| points[i + 1].0 - points[i].0).collect();
-    let slope: Vec<f64> = (0..n - 1)
-        .map(|i| {
-            let dy = points[i + 1].1 - points[i].1;
-            if dx[i].abs() > f64::EPSILON { dy / dx[i] } else { 0.0 }
-        })
-        .collect();
-
-    // 初始切线:端点取相邻割线,内点取均值(极值点归零)
-    let mut m = vec![0.0f64; n];
-    m[0] = slope[0];
-    m[n - 1] = slope[n - 2];
-    for i in 1..n - 1 {
-        m[i] = if slope[i - 1] * slope[i] <= 0.0 { 0.0 } else { (slope[i - 1] + slope[i]) * 0.5 };
-    }
-
-    // Fritsch-Carlson 限制:同段两切线的 alpha²+beta² ≤ 9
-    for i in 0..n - 1 {
-        if slope[i].abs() <= f64::EPSILON {
-            m[i] = 0.0;
-            m[i + 1] = 0.0;
-            continue;
-        }
-        let alpha = m[i] / slope[i];
-        let beta = m[i + 1] / slope[i];
-        let norm = alpha * alpha + beta * beta;
-        if norm > 9.0 {
-            let tau = 3.0 / norm.sqrt();
-            m[i] = tau * alpha * slope[i];
-            m[i + 1] = tau * beta * slope[i];
-        }
-    }
-
-    let mut segs = Vec::with_capacity(n);
-    segs.push(PathSegment::MoveTo(points[0].0, points[0].1));
-    for i in 0..n - 1 {
-        let h = dx[i];
-        segs.push(PathSegment::BezierTo(
-            points[i].0 + h / 3.0,
-            points[i].1 + m[i] * h / 3.0,
-            points[i + 1].0 - h / 3.0,
-            points[i + 1].1 - m[i + 1] * h / 3.0,
-            points[i + 1].0,
-            points[i + 1].1,
-        ));
-    }
-    segs
-}
-
 mod tests {
     use super::*;
     use crate::spec::{Encoding, Mark};
@@ -565,20 +606,28 @@ mod tests {
 
     fn create_test_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(2.0),
-                FieldValue::Numeric(3.0),
-                FieldValue::Numeric(4.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(15.0),
-                FieldValue::Numeric(25.0),
-                FieldValue::Numeric(30.0),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(2.0),
+                    FieldValue::Numeric(3.0),
+                    FieldValue::Numeric(4.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(25.0),
+                    FieldValue::Numeric(30.0),
+                ],
+            ),
         ])
     }
 
@@ -630,8 +679,18 @@ mod tests {
         let output = result.unwrap();
 
         // 验证只有背景层
-        assert!(!output.layers.get_layer(LayerKind::Background).unwrap().commands.is_empty());
-        assert!(output.layers.get_layer(LayerKind::Data).unwrap().commands.is_empty());
+        assert!(!output
+            .layers
+            .get_layer(LayerKind::Background)
+            .unwrap()
+            .commands
+            .is_empty());
+        assert!(output
+            .layers
+            .get_layer(LayerKind::Data)
+            .unwrap()
+            .commands
+            .is_empty());
         assert!(output.hit_regions.is_empty());
     }
 
@@ -675,24 +734,36 @@ mod tests {
             .unwrap();
 
         let data = DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(15.0),
-                FieldValue::Numeric(25.0),
-            ]),
-            Column::new("category", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("B".to_string()),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(25.0),
+                ],
+            ),
+            Column::new(
+                "category",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("B".to_string()),
+                ],
+            ),
         ]);
 
         let theme = crate::theme::DefaultTheme;
@@ -719,15 +790,85 @@ mod tests {
         assert!(markers > 0, "顶点标记携带命令身份");
     }
 
+    /// v5 series.point 开关(Vega-Lite mark.point):false 显式关(≤200 点
+    /// 隐式判据被覆盖)、true 强制开(>200 点仍画标记)。
+    #[test]
+    fn point_declaration_overrides_implicit_threshold() {
+        let count_markers = |spec: &ChartSpec, data: &DataTable| {
+            let theme = DefaultTheme;
+            let out = LineChart::render(spec, &theme, data).unwrap();
+            out.layers
+                .get_layer(LayerKind::Data)
+                .map(|l| {
+                    l.commands
+                        .semantic
+                        .iter()
+                        .filter(|c| matches!(c, DrawCmd::Circle { id: Some(_), .. }))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        // 小数据 + point:false = 零标记(显式关断)。
+        let mut spec = create_test_spec();
+        spec.series_style.push(crate::spec::SeriesStyle {
+            field_value: "*".to_string(),
+            color: None,
+            stroke_width: None,
+            dash: None,
+            pattern: None,
+            fill_opacity: None,
+            pattern_cap: None,
+            point: Some(false),
+            pattern_color: None,
+            pattern_spacing: None,
+        });
+        assert_eq!(count_markers(&spec, &create_test_data()), 0, "显式 false 关断顶点标记");
+        // >200 点 + point:true = 标记照画(强制开)。
+        let big: Vec<FieldValue> = (0..220)
+            .map(|i| FieldValue::Numeric(i as f64))
+            .collect();
+        let big_data = DataTable::with_columns(vec![
+            Column::new("x", DataType::Quantitative, big.clone()),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                big.iter().map(|v| match v {
+                    FieldValue::Numeric(n) => FieldValue::Numeric(n * 0.1),
+                    _ => unreachable!(),
+                }).collect(),
+            ),
+        ]);
+        let mut force = create_test_spec();
+        force.series_style.push(crate::spec::SeriesStyle {
+            field_value: "*".to_string(),
+            color: None,
+            stroke_width: None,
+            dash: None,
+            pattern: None,
+            fill_opacity: None,
+            pattern_cap: None,
+            point: Some(true),
+            pattern_color: None,
+            pattern_spacing: None,
+        });
+        assert_eq!(
+            count_markers(&force, &big_data),
+            220,
+            ">200 点 series.point:true 强制开标记"
+        );
+        // 缺省:>200 点零标记(既有隐式判据逐位不变)。
+        let bare = create_test_spec();
+        assert_eq!(count_markers(&bare, &big_data), 0, "缺省 >200 点不画标记");
+    }
+
     #[test]
     fn test_line_chart_downsample() {
         let spec = create_test_spec();
         let theme = crate::theme::DefaultTheme;
 
         // 创建大数据集（超过 10000 点）
-        let large_data: Vec<FieldValue> = (0..15000)
-            .map(|i| FieldValue::Numeric(i as f64))
-            .collect();
+        let large_data: Vec<FieldValue> =
+            (0..15000).map(|i| FieldValue::Numeric(i as f64)).collect();
 
         let data = DataTable::with_columns(vec![
             Column::new("x", DataType::Quantitative, large_data.clone()),
@@ -740,7 +881,15 @@ mod tests {
         let output = result.unwrap();
 
         // 应该成功渲染并降采样
-        assert!(output.layers.get_layer(LayerKind::Data).unwrap().commands.len() > 0);
+        assert!(
+            output
+                .layers
+                .get_layer(LayerKind::Data)
+                .unwrap()
+                .commands
+                .len()
+                > 0
+        );
     }
 
     #[test]
@@ -770,16 +919,24 @@ mod tests {
 
         // 所有 y 值相同
         let data = DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(2.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(42.0),
-                FieldValue::Numeric(42.0),
-                FieldValue::Numeric(42.0),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(2.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(42.0),
+                    FieldValue::Numeric(42.0),
+                    FieldValue::Numeric(42.0),
+                ],
+            ),
         ]);
 
         let result = LineChart::render(&spec, &theme, &data);
@@ -787,11 +944,203 @@ mod tests {
         assert!(result.is_ok());
         // 应该成功处理常数 y 值（水平线）
     }
+
+    // ---- v5 样式面:per-series 样式 + 参考线 ----
+
+    #[cfg(test)]
+    fn multi_series_style_spec() -> ChartSpec {
+        ChartSpec::builder()
+            .mark(Mark::Line)
+            .encoding(
+                Encoding::new()
+                    .x(crate::spec::Field::quantitative("x"))
+                    .y(crate::spec::Field::quantitative("y"))
+                    .color(crate::spec::Field::nominal("category")),
+            )
+            .width(800.0)
+            .height(400.0)
+            .with_series_style(crate::spec::SeriesStyle {
+                field_value: "A".to_string(),
+                color: Some("#ff0000".to_string()),
+                stroke_width: Some(3.0),
+                dash: Some(vec![4.0, 2.0]),
+                pattern: None,
+                fill_opacity: None,
+                pattern_cap: None,
+            point: None,
+            pattern_color: None,
+            pattern_spacing: None,
+            })
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn test_line_per_series_style_overrides() {
+        let spec = multi_series_style_spec();
+        let theme = crate::theme::DefaultTheme;
+        let data = DataTable::with_columns(vec![
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(25.0),
+                ],
+            ),
+            Column::new(
+                "category",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("B".to_string()),
+                ],
+            ),
+        ]);
+
+        let output = LineChart::render(&spec, &theme, &data).unwrap();
+        let data_layer = output.layers.get_layer(LayerKind::Data).unwrap();
+        let paths: Vec<_> = data_layer
+            .commands
+            .semantic
+            .iter()
+            .filter_map(|c| match c {
+                DrawCmd::Path { stroke, dash, .. } => Some((stroke.clone(), dash.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(paths.len(), 2);
+
+        // 系列按 key 字母序排布:A(series 0)覆盖生效,B(series 1)走 palette
+        let (stroke_a, dash_a) = &paths[0];
+        match stroke_a {
+            Some(StrokeStyle::WithWidth { color, width }) => {
+                assert_eq!(color, "#ff0000");
+                assert!((width - 3.0).abs() < 1e-9);
+            }
+            other => panic!("series A 应携带覆盖样式: {:?}", other),
+        }
+        assert_eq!(dash_a.as_deref(), Some(&[4.0, 2.0][..]));
+
+        let (stroke_b, dash_b) = &paths[1];
+        match stroke_b {
+            Some(StrokeStyle::WithWidth { color, width }) => {
+                // 系列按 key 字母序:A=slot0(覆盖),B=slot1 palette
+                assert_eq!(color, "#ff7f0e", "未匹配系列走自身 palette 槽位");
+                assert!((width - 1.0).abs() < 1e-9);
+            }
+            other => panic!("series B 应为主题默认: {:?}", other),
+        }
+        assert!(dash_b.is_none());
+    }
+
+    #[test]
+    fn test_line_reference_lines_annotation_layer() {
+        // 参考线:数值 y=22 横线 + "now"(最大 x=4)竖线,均不入 hit-regions
+        let spec = ChartSpec::builder()
+            .mark(Mark::Line)
+            .encoding(
+                Encoding::new()
+                    .x(crate::spec::Field::quantitative("x"))
+                    .y(crate::spec::Field::quantitative("y")),
+            )
+            .width(800.0)
+            .height(400.0)
+            .reference_lines(vec![
+                crate::spec::ReferenceLine::dashed(crate::spec::ReferenceAxis::Y, 22.0)
+                    .with_label("阈值"),
+                crate::spec::ReferenceLine {
+                    axis: crate::spec::ReferenceAxis::X,
+                    value: crate::spec::ReferenceValue::Now,
+                    style: crate::spec::ReferenceLineStyle::Solid,
+                    color: None,
+                    label: Some("now".to_string()),
+                },
+            ])
+            .build()
+            .unwrap();
+        let theme = crate::theme::DefaultTheme;
+        let data = create_test_data();
+
+        let output = LineChart::render(&spec, &theme, &data).unwrap();
+        let annotation = output.layers.get_layer(LayerKind::Annotation).unwrap();
+        // 2 条线 + 2 个 label
+        let lines = annotation
+            .commands
+            .semantic
+            .iter()
+            .filter(|c| matches!(c, DrawCmd::Path { .. }))
+            .count();
+        let labels = annotation
+            .commands
+            .semantic
+            .iter()
+            .filter(|c| matches!(c, DrawCmd::Text { .. }))
+            .count();
+        assert_eq!(lines, 2, "横线 + 竖线");
+        assert_eq!(labels, 2, "两条参考线各带 label");
+        // dashed 线带 [6,4] 节律,solid 不带
+        let dashes: Vec<_> = annotation
+            .commands
+            .semantic
+            .iter()
+            .filter_map(|c| match c {
+                DrawCmd::Path { dash, .. } => dash.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dashes.len(), 1, "仅 dashed 参考线携带节律");
+        assert_eq!(dashes[0], vec![6.0, 4.0]);
+
+        // 非交互件:hit-regions 不含参考线(数量 = 数据点数)
+        assert_eq!(output.hit_regions.len(), 5);
+    }
+
+    #[test]
+    fn test_line_reference_line_out_of_range_skipped() {
+        let spec = ChartSpec::builder()
+            .mark(Mark::Line)
+            .encoding(
+                Encoding::new()
+                    .x(crate::spec::Field::quantitative("x"))
+                    .y(crate::spec::Field::quantitative("y")),
+            )
+            .width(800.0)
+            .height(400.0)
+            .with_reference_line(crate::spec::ReferenceLine::dashed(
+                crate::spec::ReferenceAxis::Y,
+                9999.0,
+            ))
+            .build()
+            .unwrap();
+        let theme = crate::theme::DefaultTheme;
+        let data = create_test_data();
+
+        let output = LineChart::render(&spec, &theme, &data).unwrap();
+        let annotation = output.layers.get_layer(LayerKind::Annotation).unwrap();
+        assert!(annotation.commands.is_empty(), "域外参考线跳过");
+    }
 }
 
 #[cfg(test)]
 mod monotone_tests {
+    use super::super::interpolate::monotone_segments;
     use super::*;
+    
 
     #[test]
     fn monotone_no_overshoot_on_monotone_data() {
@@ -816,10 +1165,16 @@ mod monotone_tests {
         let segs = monotone_segments(&pts);
         // 峰值点前后各一段 Bezier,其靠近峰值的控制点 y ≈ 峰值(切线≈0)
         if let PathSegment::BezierTo(_, y1, _, _, _, _) = segs[1] {
-            assert!(y1 <= 1.0 + 1e-9, "pre-peak control y {y1} overshoots peak 1.0");
+            assert!(
+                y1 <= 1.0 + 1e-9,
+                "pre-peak control y {y1} overshoots peak 1.0"
+            );
         }
         if let PathSegment::BezierTo(_, _, _, y2, _, _) = segs[2] {
-            assert!(y2 <= 1.0 + 1e-9, "post-peak control y {y2} overshoots peak 1.0");
+            assert!(
+                y2 <= 1.0 + 1e-9,
+                "post-peak control y {y2} overshoots peak 1.0"
+            );
         }
     }
 
@@ -828,5 +1183,123 @@ mod monotone_tests {
         let pts = vec![(0.0, 0.0), (5.0, 5.0)];
         let segs = monotone_segments(&pts);
         assert!(matches!(segs[1], PathSegment::LineTo(..)));
+    }
+}
+
+#[cfg(test)]
+mod interpolate_tests {
+    use super::*;
+    use crate::spec::{Encoding, Field, Interpolate, Mark};
+    use deneb_core::{Column, DataType, FieldValue, LayerKind};
+
+    fn s_curve_data() -> DataTable {
+        DataTable::with_columns(vec![
+            Column::new("t", DataType::Quantitative, vec![
+                FieldValue::Numeric(0.0),
+                FieldValue::Numeric(1.0),
+                FieldValue::Numeric(2.0),
+                FieldValue::Numeric(3.0),
+                FieldValue::Numeric(4.0),
+            ]),
+            Column::new("v", DataType::Quantitative, vec![
+                FieldValue::Numeric(1.0),
+                FieldValue::Numeric(2.0),
+                FieldValue::Numeric(6.0),
+                FieldValue::Numeric(9.0),
+                FieldValue::Numeric(10.0),
+            ]),
+        ])
+    }
+
+    fn mk_spec(method: Option<Interpolate>) -> ChartSpec {
+        let mut builder = ChartSpec::builder()
+            .mark(Mark::Line)
+            .encoding(
+                Encoding::new()
+                    .x(Field::quantitative("t"))
+                    .y(Field::quantitative("v")),
+            )
+            .width(400.0)
+            .height(300.0);
+        if method.is_some() {
+            builder = builder.interpolate(method);
+        }
+        builder.build().unwrap()
+    }
+
+    fn data_path(spec: &ChartSpec) -> deneb_core::DrawCmd {
+        let out = LineChart::render(spec, &crate::theme::DefaultTheme, &s_curve_data()).unwrap();
+        out.layers
+            .get_layer(LayerKind::Data)
+            .unwrap()
+            .commands
+            .semantic
+            .iter()
+            .find(|c| matches!(c, DrawCmd::Path { .. }))
+            .cloned()
+            .expect("line path")
+    }
+
+    /// 缺省 linear:5 点 → 1 MoveTo + 4 LineTo(折线直连,v5 前行为)
+    #[test]
+    fn default_linear_is_polyline() {
+        match data_path(&mk_spec(None)) {
+            DrawCmd::Path { segments, .. } => {
+                let shape = super::super::interpolate::segment_shape(&segments);
+                assert_eq!(shape, (1, 4, 0, 0), "linear 折线: 1 MoveTo + 4 LineTo");
+            }
+            other => panic!("应为 Path: {:?}", other),
+        }
+    }
+
+    /// monotone:过点三次样条(4 段 Bezier,起点为首个数据点)
+    #[test]
+    fn monotone_emits_bezier_through_points() {
+        match data_path(&mk_spec(Some(Interpolate::Monotone))) {
+            DrawCmd::Path { segments, .. } => {
+                let shape = super::super::interpolate::segment_shape(&segments);
+                assert_eq!(shape, (1, 0, 4, 0), "monotone: 1 MoveTo + 4 BezierTo");
+                // 过点:尾段终点 = 最后数据点(plot 右缘,x=380)
+                if let PathSegment::BezierTo(_, _, _, _, x, _) = segments[4] {
+                    assert!((x - 380.0).abs() < 1e-6, "尾段过末点 x={x}");
+                }
+            }
+            other => panic!("应为 Path: {:?}", other),
+        }
+    }
+
+    /// step:每段水平先行竖直后至(1 MoveTo + 8 LineTo,4 段 × 2)
+    #[test]
+    fn step_emits_hv_pairs() {
+        match data_path(&mk_spec(Some(Interpolate::Step))) {
+            DrawCmd::Path { segments, .. } => {
+                let shape = super::super::interpolate::segment_shape(&segments);
+                assert_eq!(shape, (1, 8, 0, 0), "step-after: 每段水平+竖直");
+                // 相邻两段:先行/后至共用竖直 x(水平段 y 保持前值,竖直段落地)
+                for pair in segments[1..].chunks(2) {
+                    if let (PathSegment::LineTo(x0, y0), PathSegment::LineTo(x1, y1)) = (&pair[0], &pair[1]) {
+                        assert_eq!(x0, x1, "竖直后至 x 不变: {x0} vs {x1}");
+                        assert!((y0 - y1).abs() > 1e-9, "阶梯逐点换行 y: {y0} vs {y1}");
+                    }
+                }
+            }
+            other => panic!("应为 Path: {:?}", other),
+        }
+    }
+
+    /// basis:B 样条(不过点——路径起点 ≠ 数据点起点,d3 curveBasis 语义)
+    #[test]
+    fn basis_is_non_interpolating_bspline() {
+        match data_path(&mk_spec(Some(Interpolate::Basis))) {
+            DrawCmd::Path { segments, .. } => {
+                let shape = super::super::interpolate::segment_shape(&segments);
+                assert_eq!(shape, (1, 0, 4, 0), "basis: 1 MoveTo + 4 BezierTo");
+                // 不过点:首点 = (p0+4p0+p1)/6 < 数据点 x(向内收缩)
+                if let PathSegment::MoveTo(x0, _) = segments[0] {
+                    assert!(x0 > 0.0, "basis 首点自包络内收(不过采样端点)");
+                }
+            }
+            other => panic!("应为 Path: {:?}", other),
+        }
     }
 }

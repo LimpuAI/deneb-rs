@@ -340,6 +340,17 @@ mod tests {
             title: None,
             width: 400.0,
             height: 300.0,
+            series_style: Vec::new(),
+            reference_lines: Vec::new(),
+            axis_config: None,
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: false,
+            interpolate: None,
+            bar_mode: None,
         }
     }
 
@@ -438,6 +449,17 @@ mod tests {
             title: Some("Pie Chart".to_string()),
             width: 400.0,
             height: 300.0,
+            series_style: Vec::new(),
+            reference_lines: Vec::new(),
+            axis_config: None,
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: false,
+            interpolate: None,
+            bar_mode: None,
         };
 
         let theme = DefaultTheme;
