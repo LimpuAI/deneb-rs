@@ -3,10 +3,10 @@
 #
 # tag `pack-v*` 触发：aixpack build → pkg --zip（确定性 zip，唯一顶层目录）
 # → scripts/verify-package.sh（aixpack verify 三查：WIT 双侧一致 +
-# 包内 hashes 三方一致；contracts 权威 = echodawn-rs v0.3.0 checkout）
+# 包内 hashes 三方一致；contracts 权威 = echodawn-rs deneb:viz@6.0.0 合入提交 checkout）
 # → 本仓 GitHub Release 资产 `dist/{name}-{version}.zip`。
 #
-# 可复现锚：aixpack pin v0.1.0；echodawn-rs contracts pin v0.3.0——
+# 可复现锚：aixpack pin v0.1.0；echodawn-rs contracts pin 契约 v6 合入提交——
 # 两者随 WIT 再同步轮一并升级（与 vendored 副本同源同版）。
 name: release-wasm
 
@@ -31,11 +31,11 @@ jobs:
       - name: Install aixpack (pinned v0.1.0)
         run: cargo install --git https://github.com/LimpuAI/aixpack --tag v0.1.0 --locked
 
-      - name: Checkout upstream echodawn-rs (contracts authority, pinned v0.3.0)
+      - name: Checkout upstream echodawn-rs (contracts authority, deneb:viz@6.0.0 commit)
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/echodawn-rs
-          ref: v0.3.0
+          ref: 80d0a9dd7fa47e931a9b4e3ef0599b9b16b399d6
           token: ${{ secrets.UPSTREAM_TOKEN }}   # echodawn-rs 私有仓——默认 token 无权跨仓
           path: upstream/echodawn-rs
 
