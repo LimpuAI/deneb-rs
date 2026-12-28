@@ -3,13 +3,13 @@
 //! 将 ChartSpec 和 DataTable 渲染为和弦图的 Canvas 指令。
 //! 使用 deneb_core::algorithm::chord_layout 进行弧段和连线的布局计算。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::PlotArea;
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
-use deneb_core::*;
 use deneb_core::algorithm::chord_layout::layout_chord;
+use deneb_core::*;
 use std::collections::HashMap;
 
 /// ChordChart 渲染器
@@ -54,7 +54,10 @@ impl ChordChart {
         // 单节点 → 单个弧段，无 ribbons
         if categories.len() == 1 {
             let mut layers = RenderLayers::new();
-            layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+            layers.update_layer(
+                LayerKind::Background,
+                super::shared::render_background_with_border(spec, theme, &plot_area),
+            );
 
             let cx = plot_area.x + plot_area.width / 2.0;
             let cy = plot_area.y + plot_area.height / 2.0;
@@ -63,13 +66,15 @@ impl ChordChart {
 
             // 画完整圆弧
             data_output.add_command(DrawCmd::Arc {
-                cx, cy, r: radius,
+                cx,
+                cy,
+                r: radius,
                 start_angle: 0.0,
                 end_angle: std::f64::consts::TAU,
                 fill: Some(FillStyle::Color(theme.series_color(0).to_string())),
                 stroke: Some(StrokeStyle::Color(theme.foreground_color().to_string())),
                 id: None,
-});
+            });
 
             // 标签
             let label_style = TextStyle::new()
@@ -89,7 +94,10 @@ impl ChordChart {
             layers.update_layer(LayerKind::Data, data_output);
 
             if let Some(title) = &spec.title {
-                layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+                layers.update_layer(
+                    LayerKind::Title,
+                    super::shared::render_title(theme, title, &plot_area),
+                );
             }
 
             return Ok(ChartOutput {
@@ -105,20 +113,25 @@ impl ChordChart {
         let mut layers = RenderLayers::new();
         let mut hit_regions = Vec::new();
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         let cx = plot_area.x + plot_area.width / 2.0;
         let cy = plot_area.y + plot_area.height / 2.0;
         let radius = Self::compute_radius(&plot_area);
 
-        let (data_commands, regions) = Self::render_chord_elements(
-            theme, &layout, &categories, cx, cy, radius,
-        );
+        let (data_commands, regions) =
+            Self::render_chord_elements(theme, &layout, &categories, cx, cy, radius);
         layers.update_layer(LayerKind::Data, data_commands);
         hit_regions.extend(regions);
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -180,10 +193,16 @@ impl ChordChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -197,25 +216,43 @@ impl ChordChart {
         spec: &ChartSpec,
         data: &DataTable,
     ) -> Result<(Vec<String>, Vec<Vec<f64>>), ComponentError> {
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| ComponentError::InvalidConfig {
-            reason: "x encoding (source) is required".to_string(),
-        })?;
-        let y_field = spec.encoding.y.as_ref().ok_or_else(|| ComponentError::InvalidConfig {
-            reason: "y encoding (target) is required".to_string(),
-        })?;
-        let size_field = spec.encoding.size.as_ref().ok_or_else(|| ComponentError::InvalidConfig {
-            reason: "size encoding is required".to_string(),
-        })?;
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
+                reason: "x encoding (source) is required".to_string(),
+            })?;
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
+                reason: "y encoding (target) is required".to_string(),
+            })?;
+        let size_field =
+            spec.encoding
+                .size
+                .as_ref()
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: "size encoding is required".to_string(),
+                })?;
 
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| ComponentError::InvalidConfig {
-            reason: format!("x field '{}' not found in data", x_field.name),
-        })?;
-        let y_column = data.get_column(&y_field.name).ok_or_else(|| ComponentError::InvalidConfig {
-            reason: format!("y field '{}' not found in data", y_field.name),
-        })?;
-        let size_column = data.get_column(&size_field.name).ok_or_else(|| ComponentError::InvalidConfig {
-            reason: format!("size field '{}' not found in data", size_field.name),
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found in data", x_field.name),
+                })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("y field '{}' not found in data", y_field.name),
+                })?;
+        let size_column =
+            data.get_column(&size_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("size field '{}' not found in data", size_field.name),
+                })?;
 
         // 收集唯一类别
         let mut category_list: Vec<String> = Vec::new();
@@ -255,16 +292,18 @@ impl ChordChart {
                 .and_then(|v| v.as_numeric())
                 .unwrap_or(0.0);
 
-            let si = *category_index.get(&source_name).ok_or_else(|| {
-                ComponentError::InvalidConfig {
-                    reason: format!("unknown source category: {}", source_name),
-                }
-            })?;
-            let ti = *category_index.get(&target_name).ok_or_else(|| {
-                ComponentError::InvalidConfig {
-                    reason: format!("unknown target category: {}", target_name),
-                }
-            })?;
+            let si =
+                *category_index
+                    .get(&source_name)
+                    .ok_or_else(|| ComponentError::InvalidConfig {
+                        reason: format!("unknown source category: {}", source_name),
+                    })?;
+            let ti =
+                *category_index
+                    .get(&target_name)
+                    .ok_or_else(|| ComponentError::InvalidConfig {
+                        reason: format!("unknown target category: {}", target_name),
+                    })?;
             matrix[si][ti] += value;
         }
 
@@ -305,11 +344,25 @@ impl ChordChart {
             // 从 source 弧起点出发
             segments.push(PathSegment::MoveTo(src_start_x, src_start_y));
             // 沿 source 弧到终点
-            segments.push(PathSegment::Arc(cx, cy, radius, ribbon.source_start, ribbon.source_end, false));
+            segments.push(PathSegment::Arc(
+                cx,
+                cy,
+                radius,
+                ribbon.source_start,
+                ribbon.source_end,
+                false,
+            ));
             // 二次贝塞尔曲线到 target 弧的终点
             segments.push(PathSegment::QuadraticTo(cx, cy, dst_end_x, dst_end_y));
             // 沿 target 弧（反向）
-            segments.push(PathSegment::Arc(cx, cy, radius, ribbon.target_end, ribbon.target_start, true));
+            segments.push(PathSegment::Arc(
+                cx,
+                cy,
+                radius,
+                ribbon.target_end,
+                ribbon.target_start,
+                true,
+            ));
             // 二次贝塞尔曲线回到 source 弧的起点
             segments.push(PathSegment::QuadraticTo(cx, cy, src_start_x, src_start_y));
             segments.push(PathSegment::Close);
@@ -321,7 +374,7 @@ impl ChordChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
         }
 
         // 画弧段（节点）—— 环形段，不是扇形
@@ -337,14 +390,28 @@ impl ChordChart {
                 cy + radius * node.start_angle.sin(),
             ));
             // 外弧
-            segments.push(PathSegment::Arc(cx, cy, radius, node.start_angle, node.end_angle, false));
+            segments.push(PathSegment::Arc(
+                cx,
+                cy,
+                radius,
+                node.start_angle,
+                node.end_angle,
+                false,
+            ));
             // 连线到内弧终点
             segments.push(PathSegment::LineTo(
                 cx + inner_radius * node.end_angle.cos(),
                 cy + inner_radius * node.end_angle.sin(),
             ));
             // 内弧（反向）
-            segments.push(PathSegment::Arc(cx, cy, inner_radius, node.end_angle, node.start_angle, true));
+            segments.push(PathSegment::Arc(
+                cx,
+                cy,
+                inner_radius,
+                node.end_angle,
+                node.start_angle,
+                true,
+            ));
             segments.push(PathSegment::Close);
 
             output.add_command(DrawCmd::Path {
@@ -354,7 +421,7 @@ impl ChordChart {
                 dash: None,
                 line_cap: None,
                 id: Some(node.index as u32),
-});
+            });
 
             // 标签：弧段中点外侧
             let mid_angle = (node.start_angle + node.end_angle) / 2.0;
@@ -370,9 +437,7 @@ impl ChordChart {
             output.add_command(DrawCmd::Text {
                 x: label_x,
                 y: label_y,
-                content: categories.get(node.index)
-                    .cloned()
-                    .unwrap_or_default(),
+                content: categories.get(node.index).cloned().unwrap_or_default(),
                 style: label_style,
                 anchor: TextAnchor::Middle,
                 baseline: TextBaseline::Middle,
@@ -385,7 +450,9 @@ impl ChordChart {
                 node.index,
                 None,
                 bbox,
-                vec![FieldValue::Text(categories.get(node.index).cloned().unwrap_or_default())],
+                vec![FieldValue::Text(
+                    categories.get(node.index).cloned().unwrap_or_default(),
+                )],
             )
             .with_hover(HoverEffect::brighten(0.08));
             hit_regions.push(region);
@@ -431,35 +498,47 @@ impl ChordChart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{Encoding, Mark, Field};
+    use crate::spec::{Encoding, Field, Mark};
     use crate::theme::DefaultTheme;
 
     fn create_chord_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("source", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("C".to_string()),
-                FieldValue::Text("C".to_string()),
-            ]),
-            Column::new("target", DataType::Nominal, vec![
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("C".to_string()),
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("C".to_string()),
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-            ]),
-            Column::new("value", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(5.0),
-                FieldValue::Numeric(8.0),
-                FieldValue::Numeric(12.0),
-                FieldValue::Numeric(3.0),
-                FieldValue::Numeric(7.0),
-            ]),
+            Column::new(
+                "source",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("C".to_string()),
+                    FieldValue::Text("C".to_string()),
+                ],
+            ),
+            Column::new(
+                "target",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("C".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("C".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                ],
+            ),
+            Column::new(
+                "value",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(5.0),
+                    FieldValue::Numeric(8.0),
+                    FieldValue::Numeric(12.0),
+                    FieldValue::Numeric(3.0),
+                    FieldValue::Numeric(7.0),
+                ],
+            ),
         ])
     }
 
@@ -516,15 +595,21 @@ mod tests {
         let spec = create_chord_spec();
         let theme = DefaultTheme;
         let data = DataTable::with_columns(vec![
-            Column::new("source", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-            ]),
-            Column::new("target", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-            ]),
-            Column::new("value", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-            ]),
+            Column::new(
+                "source",
+                DataType::Nominal,
+                vec![FieldValue::Text("A".to_string())],
+            ),
+            Column::new(
+                "target",
+                DataType::Nominal,
+                vec![FieldValue::Text("A".to_string())],
+            ),
+            Column::new(
+                "value",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(10.0)],
+            ),
         ]);
 
         let result = ChordChart::render(&spec, &theme, &data);

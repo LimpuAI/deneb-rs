@@ -43,10 +43,7 @@ mod tests {
         let err = ComponentError::InvalidConfig {
             reason: "mark is required".to_string(),
         };
-        assert_eq!(
-            err.to_string(),
-            "Invalid configuration: mark is required"
-        );
+        assert_eq!(err.to_string(), "Invalid configuration: mark is required");
     }
 
     #[test]

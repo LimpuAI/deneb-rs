@@ -139,7 +139,10 @@ mod tests {
         assert_eq!(err.to_string(), "Failed to parse CSV data: invalid syntax");
 
         let err = CoreError::invalid_encoding("price", "not a number");
-        assert_eq!(err.to_string(), "Invalid encoding for field 'price': not a number");
+        assert_eq!(
+            err.to_string(),
+            "Invalid encoding for field 'price': not a number"
+        );
 
         let err = CoreError::scale_error("domain is empty");
         assert_eq!(err.to_string(), "Scale error: domain is empty");

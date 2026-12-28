@@ -86,7 +86,9 @@ fn segment_length(prev: (f64, f64), seg: &PathSegment) -> f64 {
     match seg {
         PathSegment::LineTo(x, y) => dist(prev, (*x, *y)),
         PathSegment::BezierTo(cp1x, cp1y, cp2x, cp2y, x, y) => {
-            dist(prev, (*cp1x, *cp1y)) + dist((*cp1x, *cp1y), (*cp2x, *cp2y)) + dist((*cp2x, *cp2y), (*x, *y))
+            dist(prev, (*cp1x, *cp1y))
+                + dist((*cp1x, *cp1y), (*cp2x, *cp2y))
+                + dist((*cp2x, *cp2y), (*x, *y))
         }
         PathSegment::QuadraticTo(cpx, cpy, x, y) => {
             dist(prev, (*cpx, *cpy)) + dist((*cpx, *cpy), (*x, *y))
@@ -208,12 +210,20 @@ fn map_path_points(segments: &mut Vec<PathSegment>, f: &dyn Fn(f64, f64) -> (f64
                 let (a, b) = f(*cp1x, *cp1y);
                 let (c, d) = f(*cp2x, *cp2y);
                 let (e, g) = f(*x, *y);
-                *cp1x = a; *cp1y = b; *cp2x = c; *cp2y = d; *x = e; *y = g;
+                *cp1x = a;
+                *cp1y = b;
+                *cp2x = c;
+                *cp2y = d;
+                *x = e;
+                *y = g;
             }
             PathSegment::QuadraticTo(cpx, cpy, x, y) => {
                 let (a, b) = f(*cpx, *cpy);
                 let (c, d) = f(*x, *y);
-                *cpx = a; *cpy = b; *x = c; *y = d;
+                *cpx = a;
+                *cpy = b;
+                *x = c;
+                *y = d;
             }
             PathSegment::Arc(..) | PathSegment::Close => {}
         }
@@ -242,7 +252,13 @@ fn phase_fade(t: f64, start: f64) -> f64 {
 pub enum BarAnim {}
 impl MarkAnim for BarAnim {
     fn apply_enter(_cmds: &mut Vec<DrawCmd>, _t: f64, _anim: &ChartAnim) {}
-    fn apply_state(_cmds: &mut Vec<DrawCmd>, _state: &InteractionState, _state_t: f64, _anim: &ChartAnim) {}
+    fn apply_state(
+        _cmds: &mut Vec<DrawCmd>,
+        _state: &InteractionState,
+        _state_t: f64,
+        _anim: &ChartAnim,
+    ) {
+    }
 }
 
 /// Line — draw-on:按累计弧长前缀揭示;stagger 按系列(每 Path = 一系列);
@@ -258,7 +274,9 @@ impl MarkAnim for LineAnim {
         let mut series_ordinal = 0usize;
         for cmd in cmds.iter_mut() {
             match cmd {
-                DrawCmd::Path { segments, stroke, .. } => {
+                DrawCmd::Path {
+                    segments, stroke, ..
+                } => {
                     let p = local_progress(anim, series_ordinal, t);
                     truncate_by_arclength(segments, p);
                     // v5 per-series:描边可为 WithWidth(显式线宽),淡入同享
@@ -274,7 +292,7 @@ impl MarkAnim for LineAnim {
                     series_ordinal += 1;
                 }
                 DrawCmd::Circle { r, fill, id, .. } => {
-                    // 顶点标记(T26):按点 id(行序)drop-in
+                    // 顶点标记:按点 id(行序)drop-in
                     let idx = id.map(|i| i as usize).unwrap_or(0);
                     let p = local_progress(anim, idx, t);
                     drop_in_point(r, fill, p);
@@ -284,7 +302,12 @@ impl MarkAnim for LineAnim {
         }
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -301,7 +324,12 @@ impl MarkAnim for AreaAnim {
         let mut series_ordinal = 0usize;
         for cmd in cmds.iter_mut() {
             match cmd {
-                DrawCmd::Path { segments, fill, stroke, .. } => {
+                DrawCmd::Path {
+                    segments,
+                    fill,
+                    stroke,
+                    ..
+                } => {
                     let p = local_progress(anim, series_ordinal, t);
                     series_ordinal += 1;
                     if p <= 0.0 {
@@ -310,7 +338,9 @@ impl MarkAnim for AreaAnim {
                     }
                     if p < 1.0 {
                         // 基线 = 路径最低边(像素 y 最大处)
-                        let baseline = path_points(segments).iter().fold(f64::NEG_INFINITY, |m, q| m.max(q.1));
+                        let baseline = path_points(segments)
+                            .iter()
+                            .fold(f64::NEG_INFINITY, |m, q| m.max(q.1));
                         map_path_points(segments, &|x, y| (x, baseline + (y - baseline) * p));
                     }
                     if let Some(f) = fill.as_mut() {
@@ -327,13 +357,15 @@ impl MarkAnim for AreaAnim {
                         }
                     }
                 }
-                // 面积顶点标记(T26 顶点圆点):按点 id drop-in
+                // 面积顶点圆点:按点 id drop-in
                 DrawCmd::Circle { r, fill, id, .. } => {
                     let idx = id.map(|i| i as usize).unwrap_or(0);
                     let p = local_progress(anim, idx, t);
                     drop_in_point(r, fill, p);
                 }
-                DrawCmd::Rect { y, height, fill, .. } => {
+                DrawCmd::Rect {
+                    y, height, fill, ..
+                } => {
                     // 单点退化矩形:从底边生长
                     let p = local_progress(anim, series_ordinal, t);
                     series_ordinal += 1;
@@ -351,7 +383,12 @@ impl MarkAnim for AreaAnim {
         }
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -368,7 +405,13 @@ impl MarkAnim for PieAnim {
         let mut last_p = 0.0;
         for cmd in cmds.iter_mut() {
             match cmd {
-                DrawCmd::Arc { start_angle, end_angle, fill, stroke, .. } => {
+                DrawCmd::Arc {
+                    start_angle,
+                    end_angle,
+                    fill,
+                    stroke,
+                    ..
+                } => {
                     // 数据项生长窗 [0.1, 1] + 0.02/slice 相位偏移
                     let phase = 0.1 + 0.02 * slice_ordinal as f64;
                     let p = anim.easing.apply(phase_fade(t, phase));
@@ -403,7 +446,12 @@ impl MarkAnim for PieAnim {
         }
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -425,7 +473,12 @@ impl MarkAnim for ScatterAnim {
         }
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -440,7 +493,13 @@ impl MarkAnim for SankeyAnim {
         }
         let mut link_ordinal = 0usize;
         for cmd in cmds.iter_mut() {
-            if let DrawCmd::Path { segments, fill, stroke, .. } = cmd {
+            if let DrawCmd::Path {
+                segments,
+                fill,
+                stroke,
+                ..
+            } = cmd
+            {
                 let p = local_progress(anim, link_ordinal, t);
                 link_ordinal += 1;
                 if p <= 0.0 {
@@ -466,7 +525,12 @@ impl MarkAnim for SankeyAnim {
         }
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -482,7 +546,13 @@ impl MarkAnim for BarFamilyAnim {
         }
         for cmd in cmds.iter_mut() {
             match cmd {
-                DrawCmd::Rect { y, height, fill, id, .. } => {
+                DrawCmd::Rect {
+                    y,
+                    height,
+                    fill,
+                    id,
+                    ..
+                } => {
                     let idx = id.map(|i| i as usize).unwrap_or(0);
                     let p = local_progress(anim, idx, t);
                     if p <= 0.0 {
@@ -519,7 +589,12 @@ impl MarkAnim for BarFamilyAnim {
         }
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -535,7 +610,13 @@ impl MarkAnim for RadarAnim {
         let mut series_ordinal = 0usize;
         for cmd in cmds.iter_mut() {
             match cmd {
-                DrawCmd::Path { segments, fill, stroke, id: _, .. } => {
+                DrawCmd::Path {
+                    segments,
+                    fill,
+                    stroke,
+                    id: _,
+                    ..
+                } => {
                     let p = local_progress(anim, series_ordinal, t);
                     series_ordinal += 1;
                     if p <= 0.0 {
@@ -548,7 +629,9 @@ impl MarkAnim for RadarAnim {
                             let n = pts.len() as f64;
                             let cx = pts.iter().map(|q| q.0).sum::<f64>() / n;
                             let cy = pts.iter().map(|q| q.1).sum::<f64>() / n;
-                            map_path_points(segments, &|x, y| (cx + (x - cx) * p, cy + (y - cy) * p));
+                            map_path_points(segments, &|x, y| {
+                                (cx + (x - cx) * p, cy + (y - cy) * p)
+                            });
                         }
                     }
                     if let Some(f) = fill.as_mut() {
@@ -559,7 +642,9 @@ impl MarkAnim for RadarAnim {
                     }
                 }
                 DrawCmd::Circle { r, fill, id, .. } => {
-                    let idx = id.map(|i| i as usize).unwrap_or(series_ordinal.saturating_sub(1));
+                    let idx = id
+                        .map(|i| i as usize)
+                        .unwrap_or(series_ordinal.saturating_sub(1));
                     let p = local_progress(anim, idx, t);
                     drop_in_point(r, fill, p);
                 }
@@ -568,7 +653,12 @@ impl MarkAnim for RadarAnim {
         }
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -580,7 +670,12 @@ impl MarkAnim for ChordAnim {
         fade_all(cmds, t, anim, 0.1, 0.15);
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -593,7 +688,12 @@ impl MarkAnim for ContourAnim {
         fade_all(cmds, t, anim, 0.1, 0.04);
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -606,7 +706,10 @@ impl MarkAnim for HeatmapAnim {
             return;
         }
         for cmd in cmds.iter_mut() {
-            if let DrawCmd::Rect { fill, stroke, id, .. } = cmd {
+            if let DrawCmd::Rect {
+                fill, stroke, id, ..
+            } = cmd
+            {
                 let idx = id.map(|i| i as usize).unwrap_or(0);
                 let p = local_progress(anim, idx, t);
                 if p < 1.0 {
@@ -621,7 +724,12 @@ impl MarkAnim for HeatmapAnim {
         }
     }
 
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim) {
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    ) {
         apply_state_generic(cmds, state, state_t, anim);
     }
 }
@@ -647,7 +755,9 @@ fn fade_all(cmds: &mut Vec<DrawCmd>, t: f64, anim: &ChartAnim, window_start: f64
         return;
     }
     for (i, cmd) in cmds.iter_mut().enumerate() {
-        let p = anim.easing.apply(phase_fade(t, window_start + cascade * i as f64));
+        let p = anim
+            .easing
+            .apply(phase_fade(t, window_start + cascade * i as f64));
         match cmd {
             DrawCmd::Rect { fill, stroke, .. }
             | DrawCmd::Path { fill, stroke, .. }
@@ -690,6 +800,9 @@ pub fn apply_enter_for(mark: &Mark, cmds: &mut Vec<DrawCmd>, t: f64, anim: &Char
         Mark::Chord => ChordAnim::apply_enter(cmds, t, anim),
         Mark::Contour => ContourAnim::apply_enter(cmds, t, anim),
         Mark::Heatmap => HeatmapAnim::apply_enter(cmds, t, anim),
+        Mark::Treemap | Mark::Calendar | Mark::Parallel | Mark::Network => {
+            ScatterAnim::apply_enter(cmds, t, anim)
+        }
     }
 }
 
@@ -715,6 +828,9 @@ pub fn apply_state_for(
         Mark::Chord => ChordAnim::apply_state(cmds, state, state_t, anim),
         Mark::Contour => ContourAnim::apply_state(cmds, state, state_t, anim),
         Mark::Heatmap => HeatmapAnim::apply_state(cmds, state, state_t, anim),
+        Mark::Treemap | Mark::Calendar | Mark::Parallel | Mark::Network => {
+            ScatterAnim::apply_state(cmds, state, state_t, anim)
+        }
     }
 }
 
@@ -725,7 +841,10 @@ mod tests {
 
     fn rect(id: Option<u32>, y: f64, h: f64) -> DrawCmd {
         DrawCmd::Rect {
-            x: 0.0, y, width: 10.0, height: h,
+            x: 0.0,
+            y,
+            width: 10.0,
+            height: h,
             fill: Some(FillStyle::Color("#1f77b4".to_string())),
             stroke: None,
             corner_radius: None,
@@ -736,7 +855,9 @@ mod tests {
 
     fn circle(id: Option<u32>, r: f64) -> DrawCmd {
         DrawCmd::Circle {
-            cx: 5.0, cy: 5.0, r,
+            cx: 5.0,
+            cy: 5.0,
+            r,
             fill: Some(FillStyle::Color("#1f77b4".to_string())),
             stroke: None,
             id,
@@ -745,10 +866,14 @@ mod tests {
 
     fn alpha_of(cmd: &DrawCmd) -> f64 {
         match cmd {
-            DrawCmd::Rect { fill: Some(FillStyle::Color(c)), .. }
-            | DrawCmd::Circle { fill: Some(FillStyle::Color(c)), .. } => {
-                deneb_core::Rgba::parse(c).map(|p| p.a).unwrap_or(1.0)
+            DrawCmd::Rect {
+                fill: Some(FillStyle::Color(c)),
+                ..
             }
+            | DrawCmd::Circle {
+                fill: Some(FillStyle::Color(c)),
+                ..
+            } => deneb_core::Rgba::parse(c).map(|p| p.a).unwrap_or(1.0),
             _ => 1.0,
         }
     }
@@ -776,23 +901,38 @@ mod tests {
         let anim = ChartAnim::steady();
         let mut cmds = vec![circle(Some(0), 10.0)];
         ScatterAnim::apply_enter(&mut cmds, 0.0, &anim);
-        assert!(matches!(&cmds[0], DrawCmd::Circle { r, .. } if (*r - 3.0).abs() < 1e-9), "r 应为 30%");
+        assert!(
+            matches!(&cmds[0], DrawCmd::Circle { r, .. } if (*r - 3.0).abs() < 1e-9),
+            "r 应为 30%"
+        );
         let mut cmds = vec![circle(Some(0), 10.0)];
         ScatterAnim::apply_enter(&mut cmds, 1.0, &anim);
-        assert!(matches!(&cmds[0], DrawCmd::Circle { r, .. } if (*r - 10.0).abs() < 1e-9), "t=1 直通");
+        assert!(
+            matches!(&cmds[0], DrawCmd::Circle { r, .. } if (*r - 10.0).abs() < 1e-9),
+            "t=1 直通"
+        );
     }
 
     #[test]
     fn state_generic_dims_and_outlines() {
         let mut anim = ChartAnim::steady();
-        anim.state = InteractionState { hovered: None, selected: vec![0] };
+        anim.state = InteractionState {
+            hovered: None,
+            selected: vec![0],
+        };
         anim.state_t = 1.0;
         let mut cmds = vec![rect(Some(0), 0.0, 10.0), rect(Some(1), 0.0, 10.0)];
         apply_state_generic(&mut cmds, &anim.state, 1.0, &anim);
         // 选中项:outline stroke(消费 outline_width 1.5)
-        assert!(matches!(&cmds[0], DrawCmd::Rect { stroke: Some(StrokeStyle::WithWidth { width, .. }), .. } if (*width - 1.5).abs() < 1e-9));
+        assert!(
+            matches!(&cmds[0], DrawCmd::Rect { stroke: Some(StrokeStyle::WithWidth { width, .. }), .. } if (*width - 1.5).abs() < 1e-9)
+        );
         // 非选中:置灰 0.32
-        assert!((alpha_of(&cmds[1]) - 0.32).abs() < 0.01, "alpha={}", alpha_of(&cmds[1]));
+        assert!(
+            (alpha_of(&cmds[1]) - 0.32).abs() < 0.01,
+            "alpha={}",
+            alpha_of(&cmds[1])
+        );
         // 无 id 指令不参与
         let mut cmds = vec![rect(None, 0.0, 10.0)];
         apply_state_generic(&mut cmds, &anim.state, 1.0, &anim);
@@ -802,11 +942,17 @@ mod tests {
     #[test]
     fn state_generic_hover_brightens() {
         let mut anim = ChartAnim::steady();
-        anim.state = InteractionState { hovered: Some(0), selected: vec![] };
+        anim.state = InteractionState {
+            hovered: Some(0),
+            selected: vec![],
+        };
         let mut cmds = vec![rect(Some(0), 0.0, 10.0)];
         apply_state_generic(&mut cmds, &anim.state, 1.0, &anim);
         match &cmds[0] {
-            DrawCmd::Rect { fill: Some(FillStyle::Color(c)), .. } => {
+            DrawCmd::Rect {
+                fill: Some(FillStyle::Color(c)),
+                ..
+            } => {
                 assert!(c.starts_with("rgba"), "hover 提亮输出 rgba: {}", c);
             }
             _ => panic!("expected solid fill"),
@@ -816,7 +962,10 @@ mod tests {
         let mut cmds = vec![rect(Some(0), 0.0, 10.0)];
         apply_state_generic(&mut cmds, &anim.state, 1.0, &anim);
         match &cmds[0] {
-            DrawCmd::Rect { fill: Some(FillStyle::Color(c)), .. } => {
+            DrawCmd::Rect {
+                fill: Some(FillStyle::Color(c)),
+                ..
+            } => {
                 let rgba = deneb_core::Rgba::parse(c).unwrap();
                 // #1f77b4 向 #ff0000 混 8%:r 上移
                 assert!(rgba.r > 0x1f, "r={} 应向红端偏移", rgba.r);
@@ -851,7 +1000,9 @@ mod tests {
     fn pie_sweep_interpolates_end_angle() {
         let anim = ChartAnim::steady();
         let mk = |end: f64| DrawCmd::Arc {
-            cx: 0.0, cy: 0.0, r: 10.0,
+            cx: 0.0,
+            cy: 0.0,
+            r: 10.0,
             start_angle: -std::f64::consts::FRAC_PI_2,
             end_angle: end,
             fill: Some(FillStyle::Color("#1f77b4".to_string())),
@@ -862,7 +1013,11 @@ mod tests {
         let mut cmds = vec![mk(full_end)];
         PieAnim::apply_enter(&mut cmds, 0.0, &anim);
         match &cmds[0] {
-            DrawCmd::Arc { start_angle, end_angle, .. } => {
+            DrawCmd::Arc {
+                start_angle,
+                end_angle,
+                ..
+            } => {
                 assert!((end_angle - start_angle).abs() < 1e-9, "t=0 零扇形");
             }
             _ => unreachable!(),
@@ -883,6 +1038,9 @@ mod tests {
         anim.disable = true;
         let mut cmds = vec![rect(Some(0), 0.0, 10.0)];
         BarFamilyAnim::apply_enter(&mut cmds, 0.0, &anim);
-        assert!(matches!(&cmds[0], DrawCmd::Rect { height: h, .. } if *h == 10.0), "disable 稳态直通");
+        assert!(
+            matches!(&cmds[0], DrawCmd::Rect { height: h, .. } if *h == 10.0),
+            "disable 稳态直通"
+        );
     }
 }

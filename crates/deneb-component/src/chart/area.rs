@@ -11,6 +11,7 @@ use std::collections::HashMap;
 enum NumericScale {
     Linear(LinearScale),
     Time(TimeScale),
+    Band(BandScale),
 }
 
 impl NumericScale {
@@ -18,6 +19,20 @@ impl NumericScale {
         match self {
             NumericScale::Linear(s) => s.map(input),
             NumericScale::Time(s) => s.map(input),
+            NumericScale::Band(s) => s.band_center(&input.to_string()).unwrap_or(0.0),
+        }
+    }
+
+    fn map_value(&self, value: &FieldValue) -> Option<f64> {
+        match self {
+            NumericScale::Linear(s) => value.as_numeric().map(|v| s.map(v)),
+            NumericScale::Time(s) => value
+                .as_timestamp()
+                .or_else(|| value.as_numeric())
+                .map(|v| s.map(v)),
+            NumericScale::Band(s) => {
+                crate::chart::shared::category_text(value).and_then(|text| s.band_center(&text))
+            }
         }
     }
 }
@@ -78,19 +93,34 @@ impl AreaChart {
         // 5. 计算堆叠（如果有多系列）
         let stacked_series = Self::compute_stacked_values(&series, data, spec);
 
-        // 6. 为每个系列生成面积路径
-        let palette = theme.palette(stacked_series.len().max(1));
+        // 6. 为每个系列生成面积路径（隐藏系列仍占原调色板槽，余下系列颜色不漂移）
+        let palette_slots = stacked_series.len()
+            + if spec.layers.is_empty() {
+                spec.hidden_series.len()
+            } else {
+                0
+            };
+        let palette = theme.palette(palette_slots.max(1));
         let mut area_commands = Vec::new();
         let mut legend_colors = Vec::new();
         let mut all_hit_regions = Vec::new();
 
         for (series_idx, stacked_data) in stacked_series.iter().enumerate() {
+            let series_key = series.get(series_idx).and_then(|(k, _)| k.clone());
+            let hidden_before = if spec.layers.is_empty() {
+                let key = series_key.as_deref().unwrap_or("");
+                spec.hidden_series
+                    .iter()
+                    .filter(|h| h.as_str() < key)
+                    .count()
+            } else {
+                0
+            };
             let palette_color = palette
-                .get(series_idx % palette.len())
+                .get((series_idx + hidden_before) % palette.len())
                 .unwrap_or(&palette[0])
                 .clone();
             // v5 per-series 样式覆盖(color encoding 字段值匹配,"*" 通配)
-            let series_key = series.get(series_idx).and_then(|(k, _)| k.clone());
             let style = spec.series_style_for(series_key.as_deref());
             let color = style
                 .and_then(|s| s.color.clone())
@@ -137,6 +167,7 @@ impl AreaChart {
                 stroke_width,
                 dash,
                 fill_opacity,
+                style.and_then(|s| s.fill_gradient.as_ref()),
                 spec.interpolate.unwrap_or(crate::spec::Interpolate::Linear),
             );
             area_commands.push(area_cmd);
@@ -233,7 +264,7 @@ impl AreaChart {
             );
         }
 
-        // Legend 层(多系列;T26;v5 per-series 颜色覆盖同步进图例)— 标签来自 color encoding 分组键
+        // Legend 层(多系列;per-series 颜色覆盖同步进图例)— 标签来自 color encoding 分组键
         if spec.legend_visible(stacked_series.len()) {
             let labels: Vec<String> = series
                 .iter()
@@ -327,19 +358,35 @@ impl AreaChart {
                     reason: format!("column '{}' not found", x_field.name),
                 })?;
 
-        let (min, max) = Self::get_numeric_range(column)?;
-
         let range = (plot_area.x, plot_area.x + plot_area.width);
+        let padding = spec
+            .axis_config
+            .as_ref()
+            .and_then(|cfg| cfg.x.as_ref())
+            .and_then(|s| s.band_padding)
+            .map(|p| p.clamp(0.0, 0.6))
+            .unwrap_or(0.3);
 
         let scale: NumericScale = match x_field.data_type {
             DataType::Quantitative => {
+                let (min, max) = Self::get_numeric_range(column)?;
                 NumericScale::Linear(LinearScale::new(min, max, range.0, range.1))
             }
-            DataType::Temporal => NumericScale::Time(TimeScale::new(min, max, range.0, range.1)),
-            _ => {
-                return Err(ComponentError::InvalidConfig {
-                    reason: format!("x axis does not support {:?} type", x_field.data_type),
-                })
+            DataType::Temporal => {
+                let (min, max) = Self::get_numeric_range(column)?;
+                NumericScale::Time(TimeScale::new(min, max, range.0, range.1))
+            }
+            DataType::Nominal | DataType::Ordinal => {
+                let mut cats: Vec<String> = Vec::new();
+                for v in &column.values {
+                    let Some(text) = crate::chart::shared::category_text(v) else {
+                        continue;
+                    };
+                    if !cats.iter().any(|c| c == &text) {
+                        cats.push(text);
+                    }
+                }
+                NumericScale::Band(BandScale::new(cats, range.0, range.1, padding))
             }
         };
 
@@ -369,6 +416,11 @@ impl AreaChart {
         let (min, max) = Self::get_numeric_range(column)?;
 
         let range = (plot_area.y + plot_area.height, plot_area.y); // Y 轴翻转
+
+        // 共享域覆盖（复合层编排）：左轴各层与主轴共用同一值域
+        if let Some((omin, omax)) = spec.y_domain_override {
+            return Ok(LinearScale::new(omin, omax, range.0, range.1));
+        }
 
         // 面积是长度编码 mark——填充路径闭合到 0 基线
         // （render 以 y_scale.map(0.0) 为 baseline，命中区同基线），域必须
@@ -542,11 +594,10 @@ impl AreaChart {
                     reason: format!("row index {} out of bounds", i),
                 })?;
 
-            let x_num = x_value
-                .as_numeric()
-                .or_else(|| x_value.as_timestamp())
+            let px = x_scale
+                .map_value(x_value)
                 .ok_or_else(|| ComponentError::InvalidConfig {
-                    reason: format!("x value at row {} is not numeric", i),
+                    reason: format!("x value at row {} cannot be mapped by x scale", i),
                 })?;
 
             let y_num = y_values
@@ -555,7 +606,6 @@ impl AreaChart {
                     reason: format!("y value at index {} out of bounds", idx),
                 })?;
 
-            let px = x_scale.map(x_num);
             let py = y_scale.map(*y_num);
 
             points.push((px, py));
@@ -570,6 +620,7 @@ impl AreaChart {
     /// 参考 heatmap 的 `FillStyle::Gradient` 既有通路），描边为系列色实线。
     /// `fill_opacity`（v5）：面积填充不透明度乘子（0-1；渐变顶停止
     /// 色与其相乘，1.0 = 缺省渐变形态逐字节不变）。
+    #[allow(clippy::too_many_arguments)]
     fn generate_area_path(
         points: &[(f64, f64)],
         baseline: f64,
@@ -577,6 +628,7 @@ impl AreaChart {
         stroke_width: f64,
         dash: Option<Vec<f64>>,
         fill_opacity: f64,
+        fill_gradient: Option<&crate::spec::FillGradient>,
         method: crate::spec::Interpolate,
     ) -> DrawCmd {
         if points.is_empty() {
@@ -626,19 +678,43 @@ impl AreaChart {
         // 闭合
         segments.push(PathSegment::Close);
 
-        // 垂直渐变填充:面积顶(数据最小 y 像素)→ 基线,系列色 α(0.35×fill_opacity) → 全透明
+        // 面积渐变：显式 fillGradient(stops/direction)优先；缺省垂直系列色 0.35→透明
         let top_y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-        let gradient = Gradient {
-            kind: GradientKind::Linear {
-                x0: first_x,
-                y0: top_y,
-                x1: first_x,
-                y1: baseline,
-            },
-            stops: vec![
-                GradientStop::new(0.0, Self::add_alpha(color, 0.35 * fill_opacity)),
-                GradientStop::new(1.0, Self::add_alpha(color, 0.0)),
-            ],
+        let gradient = if let Some(fg) = fill_gradient.filter(|g| !g.stops.is_empty()) {
+            let (x0, y0, x1, y1) = if fg.horizontal {
+                (first_x, top_y, last_x, top_y)
+            } else {
+                (first_x, top_y, first_x, baseline)
+            };
+            let stops = fg
+                .stops
+                .iter()
+                .map(|s| {
+                    let stop_color = if fill_opacity < 1.0 {
+                        deneb_core::color::with_alpha(&s.color, fill_opacity)
+                    } else {
+                        s.color.clone()
+                    };
+                    GradientStop::new(s.offset, stop_color)
+                })
+                .collect();
+            Gradient {
+                kind: GradientKind::Linear { x0, y0, x1, y1 },
+                stops,
+            }
+        } else {
+            Gradient {
+                kind: GradientKind::Linear {
+                    x0: first_x,
+                    y0: top_y,
+                    x1: first_x,
+                    y1: baseline,
+                },
+                stops: vec![
+                    GradientStop::new(0.0, Self::add_alpha(color, 0.35 * fill_opacity)),
+                    GradientStop::new(1.0, Self::add_alpha(color, 0.0)),
+                ],
+            }
         };
 
         DrawCmd::Path {
@@ -1143,9 +1219,10 @@ mod tests {
                 pattern: None,
                 fill_opacity: Some(0.5),
                 pattern_cap: None,
-            point: None,
-            pattern_color: None,
-            pattern_spacing: None,
+                point: None,
+                pattern_color: None,
+                pattern_spacing: None,
+                fill_gradient: None,
             })
             .build()
             .unwrap();
@@ -1193,9 +1270,10 @@ mod tests {
                 pattern: None,
                 fill_opacity: None,
                 pattern_cap: None,
-            point: None,
-            pattern_color: None,
-            pattern_spacing: None,
+                point: None,
+                pattern_color: None,
+                pattern_spacing: None,
+                fill_gradient: None,
             })
             .with_reference_line(crate::spec::ReferenceLine::dashed(
                 crate::spec::ReferenceAxis::Y,
@@ -1297,6 +1375,7 @@ mod tests {
                 point,
                 pattern_color: None,
                 pattern_spacing: None,
+                fill_gradient: None,
             });
             spec
         };

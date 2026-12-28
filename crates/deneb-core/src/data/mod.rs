@@ -339,8 +339,7 @@ impl Schema {
 
     /// 按名称查找字段类型
     pub fn type_of(&self, name: &str) -> Option<DataType> {
-        self.index_of(name)
-            .map(|idx| self.fields[idx].1)
+        self.index_of(name).map(|idx| self.fields[idx].1)
     }
 
     /// 判断是否包含指定字段
@@ -434,10 +433,11 @@ mod tests {
 
     #[test]
     fn test_column() {
-        let mut col = Column::new("value", DataType::Quantitative, vec![
-            FieldValue::Numeric(1.0),
-            FieldValue::Numeric(2.0),
-        ]);
+        let mut col = Column::new(
+            "value",
+            DataType::Quantitative,
+            vec![FieldValue::Numeric(1.0), FieldValue::Numeric(2.0)],
+        );
 
         assert_eq!(col.len(), 2);
         assert!(!col.is_empty());
@@ -453,14 +453,16 @@ mod tests {
 
     #[test]
     fn test_data_table() {
-        let col1 = Column::new("x", DataType::Quantitative, vec![
-            FieldValue::Numeric(1.0),
-            FieldValue::Numeric(2.0),
-        ]);
-        let col2 = Column::new("y", DataType::Quantitative, vec![
-            FieldValue::Numeric(3.0),
-            FieldValue::Numeric(4.0),
-        ]);
+        let col1 = Column::new(
+            "x",
+            DataType::Quantitative,
+            vec![FieldValue::Numeric(1.0), FieldValue::Numeric(2.0)],
+        );
+        let col2 = Column::new(
+            "y",
+            DataType::Quantitative,
+            vec![FieldValue::Numeric(3.0), FieldValue::Numeric(4.0)],
+        );
 
         let mut table = DataTable::with_columns(vec![col1, col2]);
 
@@ -477,9 +479,11 @@ mod tests {
         assert!(table.validate().is_ok());
 
         // 添加不一致的列
-        table.add_column(Column::new("bad", DataType::Nominal, vec![
-            FieldValue::Text("only one".to_string()),
-        ]));
+        table.add_column(Column::new(
+            "bad",
+            DataType::Nominal,
+            vec![FieldValue::Text("only one".to_string())],
+        ));
         assert!(table.validate().is_err());
     }
 

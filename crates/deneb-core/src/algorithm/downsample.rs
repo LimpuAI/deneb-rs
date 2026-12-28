@@ -66,7 +66,8 @@ pub fn lttb(points: &[(f64, f64)], threshold: usize) -> Vec<(f64, f64)> {
     for bucket_index in 0..(threshold - 2) {
         // 计算当前桶的范围
         let avg_range_start = (1.0 + (bucket_index as f64) * bucket_size).floor() as usize;
-        let avg_range_end = ((1.0 + (bucket_index as f64 + 1.0) * bucket_size).floor() as usize).min(points.len());
+        let avg_range_end =
+            ((1.0 + (bucket_index as f64 + 1.0) * bucket_size).floor() as usize).min(points.len());
 
         // 计算下一个桶的平均点
         let mut avg_x = 0.0;
@@ -93,7 +94,8 @@ pub fn lttb(points: &[(f64, f64)], threshold: usize) -> Vec<(f64, f64)> {
         // 在当前桶中找到使得三角形面积最大的点
         // 当前桶的范围
         let range_start = (1.0 + (bucket_index as f64) * bucket_size).floor() as usize;
-        let range_end = ((1.0 + (bucket_index as f64 + 1.0) * bucket_size).ceil() as usize).min(points.len());
+        let range_end =
+            ((1.0 + (bucket_index as f64 + 1.0) * bucket_size).ceil() as usize).min(points.len());
 
         let point_a = points[a];
         let mut max_area = -1.0;
@@ -400,10 +402,13 @@ mod tests {
         // 结果应该包含极值信息
         let y_values: Vec<f64> = result.iter().map(|&(_, y)| y).collect();
         let original_min = points.iter().map(|&(_, y)| y).fold(f64::INFINITY, f64::min);
-        let _original_max = points.iter().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
+        let _original_max = points
+            .iter()
+            .map(|&(_, y)| y)
+            .fold(f64::NEG_INFINITY, f64::max);
 
-        assert!(y_values.iter().any(|&y| (y - original_min).abs() < 1e-10) ||
-                result.len() > 0); // 至少应该保留一些极值信息
+        assert!(y_values.iter().any(|&y| (y - original_min).abs() < 1e-10) || result.len() > 0);
+        // 至少应该保留一些极值信息
     }
 
     #[test]
@@ -441,7 +446,7 @@ mod tests {
             (2.0, 100.0), // 峰值
             (3.0, 20.0),
             (4.0, 10.0),
-            (5.0, 5.0),  // 谷值
+            (5.0, 5.0), // 谷值
             (6.0, 15.0),
             (7.0, 10.0),
         ];

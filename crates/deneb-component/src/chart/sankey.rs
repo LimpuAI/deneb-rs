@@ -3,15 +3,13 @@
 //! 将 ChartSpec 和 DataTable 渲染为桑基图的 Canvas 指令。
 //! 使用 deneb_core::algorithm::sankey_layout 进行节点和连线的布局计算。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::PlotArea;
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
+use deneb_core::algorithm::sankey_layout::{layout_sankey, SankeyLinkInput, SankeyNodeInput};
 use deneb_core::*;
-use deneb_core::algorithm::sankey_layout::{
-    layout_sankey, SankeyNodeInput, SankeyLinkInput,
-};
 use std::collections::HashMap;
 
 /// SankeyChart 渲染器
@@ -68,18 +66,23 @@ impl SankeyChart {
         let mut hit_regions = Vec::new();
 
         // 背景层
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         // 数据层（节点和连线）
-        let (data_commands, regions) = Self::render_sankey_elements(
-            theme, &layout, &node_index_map, &plot_area, data,
-        );
+        let (data_commands, regions) =
+            Self::render_sankey_elements(theme, &layout, &node_index_map, &plot_area, data);
         layers.update_layer(LayerKind::Data, data_commands);
         hit_regions.extend(regions);
 
         // 标题层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -142,10 +145,16 @@ impl SankeyChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -158,28 +167,56 @@ impl SankeyChart {
     fn extract_nodes_and_links(
         spec: &ChartSpec,
         data: &DataTable,
-    ) -> Result<(Vec<SankeyNodeInput>, Vec<SankeyLinkInput>, HashMap<String, usize>), ComponentError> {
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| ComponentError::InvalidConfig {
-            reason: "x encoding (source) is required".to_string(),
-        })?;
-        let y_field = spec.encoding.y.as_ref().ok_or_else(|| ComponentError::InvalidConfig {
-            reason: "y encoding (target) is required".to_string(),
-        })?;
-        let size_field = spec.encoding.size.as_ref().ok_or_else(|| ComponentError::InvalidConfig {
-            reason: "size encoding is required".to_string(),
-        })?;
+    ) -> Result<
+        (
+            Vec<SankeyNodeInput>,
+            Vec<SankeyLinkInput>,
+            HashMap<String, usize>,
+        ),
+        ComponentError,
+    > {
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
+                reason: "x encoding (source) is required".to_string(),
+            })?;
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
+                reason: "y encoding (target) is required".to_string(),
+            })?;
+        let size_field =
+            spec.encoding
+                .size
+                .as_ref()
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: "size encoding is required".to_string(),
+                })?;
 
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| ComponentError::InvalidConfig {
-            reason: format!("x field '{}' not found in data", x_field.name),
-        })?;
-        let y_column = data.get_column(&y_field.name).ok_or_else(|| ComponentError::InvalidConfig {
-            reason: format!("y field '{}' not found in data", y_field.name),
-        })?;
-        let size_column = data.get_column(&size_field.name).ok_or_else(|| ComponentError::InvalidConfig {
-            reason: format!("size field '{}' not found in data", size_field.name),
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found in data", x_field.name),
+                })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("y field '{}' not found in data", y_field.name),
+                })?;
+        let size_column =
+            data.get_column(&size_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("size field '{}' not found in data", size_field.name),
+                })?;
 
-        let color_column = spec.encoding.color.as_ref()
+        let color_column = spec
+            .encoding
+            .color
+            .as_ref()
             .and_then(|field| data.get_column(&field.name));
 
         // 收集唯一节点名
@@ -208,12 +245,13 @@ impl SankeyChart {
         }
 
         // 构建节点输入
-        let nodes: Vec<SankeyNodeInput> = node_names.iter().map(|name| {
-            SankeyNodeInput {
+        let nodes: Vec<SankeyNodeInput> = node_names
+            .iter()
+            .map(|name| SankeyNodeInput {
                 label: name.clone(),
                 color: None,
-            }
-        }).collect();
+            })
+            .collect();
 
         // 构建连线输入
         let mut links: Vec<SankeyLinkInput> = Vec::new();
@@ -243,16 +281,18 @@ impl SankeyChart {
                 continue;
             }
 
-            let source_idx = *node_index_map.get(&source_name).ok_or_else(|| {
-                ComponentError::InvalidConfig {
-                    reason: format!("unknown source node: {}", source_name),
-                }
-            })?;
-            let target_idx = *node_index_map.get(&target_name).ok_or_else(|| {
-                ComponentError::InvalidConfig {
-                    reason: format!("unknown target node: {}", target_name),
-                }
-            })?;
+            let source_idx =
+                *node_index_map
+                    .get(&source_name)
+                    .ok_or_else(|| ComponentError::InvalidConfig {
+                        reason: format!("unknown source node: {}", source_name),
+                    })?;
+            let target_idx =
+                *node_index_map
+                    .get(&target_name)
+                    .ok_or_else(|| ComponentError::InvalidConfig {
+                        reason: format!("unknown target node: {}", target_name),
+                    })?;
 
             links.push(SankeyLinkInput {
                 source: source_idx,
@@ -315,18 +355,24 @@ impl SankeyChart {
                 // Bezier from source to route level, with horizontal tangent at route level
                 let bend_x = (x0 + cx1) / 2.0; // halfway to midpoint
                 segments.push(PathSegment::BezierTo(
-                    bend_x + ox, y0_top + oy,
-                    bend_x + ox, ry + oy,
-                    cx1 + ox, ry + oy,
+                    bend_x + ox,
+                    y0_top + oy,
+                    bend_x + ox,
+                    ry + oy,
+                    cx1 + ox,
+                    ry + oy,
                 ));
                 // Horizontal across intermediate column(s)
                 segments.push(PathSegment::LineTo(cx2 + ox, ry + oy));
                 // Bezier from route level to target, with horizontal tangent at route level
                 let bend_x2 = (cx2 + x1) / 2.0;
                 segments.push(PathSegment::BezierTo(
-                    bend_x2 + ox, ry + oy,
-                    bend_x2 + ox, y1_top + oy,
-                    x1 + ox, y1_top + oy,
+                    bend_x2 + ox,
+                    ry + oy,
+                    bend_x2 + ox,
+                    y1_top + oy,
+                    x1 + ox,
+                    y1_top + oy,
                 ));
 
                 // Right side: top → bottom at target
@@ -334,23 +380,43 @@ impl SankeyChart {
 
                 // Bottom edge: reverse of top, at ry_bot level
                 segments.push(PathSegment::BezierTo(
-                    bend_x2 + ox, y1_bot + oy,
-                    bend_x2 + ox, ry_bot + oy,
-                    cx2 + ox, ry_bot + oy,
+                    bend_x2 + ox,
+                    y1_bot + oy,
+                    bend_x2 + ox,
+                    ry_bot + oy,
+                    cx2 + ox,
+                    ry_bot + oy,
                 ));
                 segments.push(PathSegment::LineTo(cx1 + ox, ry_bot + oy));
                 segments.push(PathSegment::BezierTo(
-                    bend_x + ox, ry_bot + oy,
-                    bend_x + ox, y0_bot + oy,
-                    x0 + ox, y0_bot + oy,
+                    bend_x + ox,
+                    ry_bot + oy,
+                    bend_x + ox,
+                    y0_bot + oy,
+                    x0 + ox,
+                    y0_bot + oy,
                 ));
                 segments.push(PathSegment::Close);
             } else {
                 // Normal adjacent-column link: single cubic bezier
                 segments.push(PathSegment::MoveTo(x0 + ox, y0_top + oy));
-                segments.push(PathSegment::BezierTo(cx1 + ox, y0_top + oy, cx2 + ox, y1_top + oy, x1 + ox, y1_top + oy));
+                segments.push(PathSegment::BezierTo(
+                    cx1 + ox,
+                    y0_top + oy,
+                    cx2 + ox,
+                    y1_top + oy,
+                    x1 + ox,
+                    y1_top + oy,
+                ));
                 segments.push(PathSegment::LineTo(x1 + ox, y1_bot + oy));
-                segments.push(PathSegment::BezierTo(cx2 + ox, y1_bot + oy, cx1 + ox, y0_bot + oy, x0 + ox, y0_bot + oy));
+                segments.push(PathSegment::BezierTo(
+                    cx2 + ox,
+                    y1_bot + oy,
+                    cx1 + ox,
+                    y0_bot + oy,
+                    x0 + ox,
+                    y0_bot + oy,
+                ));
                 segments.push(PathSegment::Close);
             }
 
@@ -361,7 +427,7 @@ impl SankeyChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
         }
 
         // 渲染节点
@@ -379,7 +445,7 @@ impl SankeyChart {
                 corner_radius: Some(2.0),
                 corner_radii: None,
                 id: Some(idx as u32),
-});
+            });
 
             // 节点标签
             let label_style = TextStyle::new()
@@ -415,7 +481,10 @@ impl SankeyChart {
                 node.height,
                 idx,
                 None,
-                vec![FieldValue::Text(node.label.clone()), FieldValue::Numeric(node.value)],
+                vec![
+                    FieldValue::Text(node.label.clone()),
+                    FieldValue::Numeric(node.value),
+                ],
             )
             .with_hover(HoverEffect::brighten(0.08));
             hit_regions.push(region);
@@ -438,26 +507,38 @@ impl SankeyChart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{Encoding, Mark, Field};
+    use crate::spec::{Encoding, Field, Mark};
     use crate::theme::DefaultTheme;
 
     fn create_sankey_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("source", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-            ]),
-            Column::new("target", DataType::Nominal, vec![
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("C".to_string()),
-                FieldValue::Text("C".to_string()),
-            ]),
-            Column::new("value", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(15.0),
-            ]),
+            Column::new(
+                "source",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                ],
+            ),
+            Column::new(
+                "target",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("C".to_string()),
+                    FieldValue::Text("C".to_string()),
+                ],
+            ),
+            Column::new(
+                "value",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                ],
+            ),
         ])
     }
 
@@ -563,9 +644,7 @@ mod tests {
     fn test_sankey_validate_missing_field() {
         let spec = create_sankey_spec();
         let theme = DefaultTheme;
-        let data = DataTable::with_columns(vec![
-            Column::new("wrong", DataType::Nominal, vec![]),
-        ]);
+        let data = DataTable::with_columns(vec![Column::new("wrong", DataType::Nominal, vec![])]);
 
         let result = SankeyChart::render(&spec, &theme, &data);
         assert!(result.is_err());
@@ -577,18 +656,27 @@ mod tests {
         let spec = create_sankey_spec();
         let theme = DefaultTheme;
         let data = DataTable::with_columns(vec![
-            Column::new("source", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("A".to_string()),
-            ]),
-            Column::new("target", DataType::Nominal, vec![
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("C".to_string()),
-            ]),
-            Column::new("value", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(10.0),
-            ]),
+            Column::new(
+                "source",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                ],
+            ),
+            Column::new(
+                "target",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("C".to_string()),
+                ],
+            ),
+            Column::new(
+                "value",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(0.0), FieldValue::Numeric(10.0)],
+            ),
         ]);
 
         let result = SankeyChart::render(&spec, &theme, &data);

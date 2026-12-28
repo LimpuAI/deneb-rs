@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::style::{FillStyle, GradientKind, StrokeStyle, TextStyle, TextAnchor, TextBaseline};
+use crate::style::{FillStyle, GradientKind, StrokeStyle, TextAnchor, TextBaseline, TextStyle};
 
 static GRADIENT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -131,15 +131,25 @@ impl DrawCmd {
                 // per-corner 优先于统一圆角(canvas@2.0.0 语义)
                 if let Some((tl, tr, br, bl)) = corner_radii {
                     ops.extend(Self::per_corner_rect_path(
-                        *x, *y, *width, *height, (*tl, *tr, *br, *bl), fill, stroke,
+                        *x,
+                        *y,
+                        *width,
+                        *height,
+                        (*tl, *tr, *br, *bl),
+                        fill,
+                        stroke,
                     ));
                 } else if let Some(radius) = corner_radius {
                     // 圆角矩形需要用路径绘制
-                    ops.extend(Self::rounded_rect_path(*x, *y, *width, *height, *radius, fill, stroke));
+                    ops.extend(Self::rounded_rect_path(
+                        *x, *y, *width, *height, *radius, fill, stroke,
+                    ));
                 } else {
                     // 普通矩形：纯色可以直接使用 fillRect/strokeRect
                     // 渐变需要用路径绘制
-                    let needs_path = fill.as_ref().map_or(false, |f| matches!(f, FillStyle::Gradient(_)));
+                    let needs_path = fill
+                        .as_ref()
+                        .map_or(false, |f| matches!(f, FillStyle::Gradient(_)));
                     if needs_path {
                         ops.push(CanvasOp::BeginPath);
                         ops.push(CanvasOp::MoveTo(*x, *y));
@@ -215,7 +225,14 @@ impl DrawCmd {
                 let mut ops = Vec::new();
 
                 ops.push(CanvasOp::BeginPath);
-                ops.push(CanvasOp::Arc(*cx, *cy, *r, 0.0, 2.0 * std::f64::consts::PI, false));
+                ops.push(CanvasOp::Arc(
+                    *cx,
+                    *cy,
+                    *r,
+                    0.0,
+                    2.0 * std::f64::consts::PI,
+                    false,
+                ));
 
                 ops.extend(Self::apply_fill(fill));
                 ops.extend(Self::apply_stroke(stroke));
@@ -271,17 +288,38 @@ impl DrawCmd {
                         match &gradient.kind {
                             GradientKind::Linear { x0, y0, x1, y1 } => {
                                 ops.push(CanvasOp::CreateLinearGradient(
-                                    id.clone(), *x0, *y0, *x1, *y1,
+                                    id.clone(),
+                                    *x0,
+                                    *y0,
+                                    *x1,
+                                    *y1,
                                 ));
                             }
-                            GradientKind::Radial { x0, y0, r0, x1, y1, r1 } => {
+                            GradientKind::Radial {
+                                x0,
+                                y0,
+                                r0,
+                                x1,
+                                y1,
+                                r1,
+                            } => {
                                 ops.push(CanvasOp::CreateRadialGradient(
-                                    id.clone(), *x0, *y0, *r0, *x1, *y1, *r1,
+                                    id.clone(),
+                                    *x0,
+                                    *y0,
+                                    *r0,
+                                    *x1,
+                                    *y1,
+                                    *r1,
                                 ));
                             }
                         }
                         for stop in &gradient.stops {
-                            ops.push(CanvasOp::AddColorStop(id.clone(), stop.offset, stop.color.clone()));
+                            ops.push(CanvasOp::AddColorStop(
+                                id.clone(),
+                                stop.offset,
+                                stop.color.clone(),
+                            ));
                         }
                         ops.push(CanvasOp::SetFillStyleToGradient(id));
                         ops.push(CanvasOp::FillText(content.clone(), *x, *y));
@@ -347,11 +385,21 @@ impl DrawCmd {
         }
         ops.push(CanvasOp::LineTo(x + width, y + height - br));
         if br > 0.0 {
-            ops.push(CanvasOp::QuadraticCurveTo(x + width, y + height, x + width - br, y + height));
+            ops.push(CanvasOp::QuadraticCurveTo(
+                x + width,
+                y + height,
+                x + width - br,
+                y + height,
+            ));
         }
         ops.push(CanvasOp::LineTo(x + bl, y + height));
         if bl > 0.0 {
-            ops.push(CanvasOp::QuadraticCurveTo(x, y + height, x, y + height - bl));
+            ops.push(CanvasOp::QuadraticCurveTo(
+                x,
+                y + height,
+                x,
+                y + height - bl,
+            ));
         }
         ops.push(CanvasOp::LineTo(x, y + tl));
         if tl > 0.0 {
@@ -379,17 +427,38 @@ impl DrawCmd {
                     match &gradient.kind {
                         GradientKind::Linear { x0, y0, x1, y1 } => {
                             ops.push(CanvasOp::CreateLinearGradient(
-                                id.clone(), *x0, *y0, *x1, *y1,
+                                id.clone(),
+                                *x0,
+                                *y0,
+                                *x1,
+                                *y1,
                             ));
                         }
-                        GradientKind::Radial { x0, y0, r0, x1, y1, r1 } => {
+                        GradientKind::Radial {
+                            x0,
+                            y0,
+                            r0,
+                            x1,
+                            y1,
+                            r1,
+                        } => {
                             ops.push(CanvasOp::CreateRadialGradient(
-                                id.clone(), *x0, *y0, *r0, *x1, *y1, *r1,
+                                id.clone(),
+                                *x0,
+                                *y0,
+                                *r0,
+                                *x1,
+                                *y1,
+                                *r1,
                             ));
                         }
                     }
                     for stop in &gradient.stops {
-                        ops.push(CanvasOp::AddColorStop(id.clone(), stop.offset, stop.color.clone()));
+                        ops.push(CanvasOp::AddColorStop(
+                            id.clone(),
+                            stop.offset,
+                            stop.color.clone(),
+                        ));
                     }
                     ops.push(CanvasOp::SetFillStyleToGradient(id));
                     ops.push(CanvasOp::Fill);
@@ -447,15 +516,22 @@ impl PathSegment {
         match self {
             PathSegment::MoveTo(x, y) => vec![CanvasOp::MoveTo(*x, *y)],
             PathSegment::LineTo(x, y) => vec![CanvasOp::LineTo(*x, *y)],
-            PathSegment::BezierTo(cp1x, cp1y, cp2x, cp2y, x, y) => vec![CanvasOp::BezierCurveTo(
-                *cp1x, *cp1y, *cp2x, *cp2y, *x, *y,
-            )],
+            PathSegment::BezierTo(cp1x, cp1y, cp2x, cp2y, x, y) => {
+                vec![CanvasOp::BezierCurveTo(*cp1x, *cp1y, *cp2x, *cp2y, *x, *y)]
+            }
             PathSegment::QuadraticTo(cpx, cpy, x, y) => {
                 vec![CanvasOp::QuadraticCurveTo(*cpx, *cpy, *x, *y)]
             }
-            PathSegment::Arc(x, y, r, start_angle, end_angle, anticlockwise) => vec![
-                CanvasOp::Arc(*x, *y, *r, *start_angle, *end_angle, *anticlockwise),
-            ],
+            PathSegment::Arc(x, y, r, start_angle, end_angle, anticlockwise) => {
+                vec![CanvasOp::Arc(
+                    *x,
+                    *y,
+                    *r,
+                    *start_angle,
+                    *end_angle,
+                    *anticlockwise,
+                )]
+            }
             PathSegment::Close => vec![CanvasOp::ClosePath],
         }
     }
@@ -628,6 +704,38 @@ impl DrawCmd {
             }
         }
     }
+
+    /// 复合图层合并时平移命令身份 id（递归 Group），避免与主层冲突。
+    pub fn offset_id(&mut self, delta: u32) {
+        match self {
+            DrawCmd::Rect { id, .. }
+            | DrawCmd::Path { id, .. }
+            | DrawCmd::Circle { id, .. }
+            | DrawCmd::Arc { id, .. } => {
+                if let Some(v) = id {
+                    *v = v.saturating_add(delta);
+                }
+            }
+            DrawCmd::Text { .. } => {}
+            DrawCmd::Group { items, .. } => {
+                for item in items {
+                    item.offset_id(delta);
+                }
+            }
+        }
+    }
+
+    /// 指令树中的最大身份 id（复合层合并偏移计算用）。
+    pub fn max_id(&self) -> Option<u32> {
+        match self {
+            DrawCmd::Rect { id, .. }
+            | DrawCmd::Path { id, .. }
+            | DrawCmd::Circle { id, .. }
+            | DrawCmd::Arc { id, .. } => *id,
+            DrawCmd::Text { .. } => None,
+            DrawCmd::Group { items, .. } => items.iter().filter_map(DrawCmd::max_id).max(),
+        }
+    }
 }
 
 impl RenderOutput {
@@ -661,9 +769,15 @@ mod tests {
         let ops = rect.to_canvas_ops();
         assert_eq!(ops.len(), 4);
         assert!(matches!(ops[0], CanvasOp::SetFillStyle(_)));
-        assert!(matches!(ops[1], CanvasOp::FillRect(10.0, 20.0, 100.0, 50.0)));
+        assert!(matches!(
+            ops[1],
+            CanvasOp::FillRect(10.0, 20.0, 100.0, 50.0)
+        ));
         assert!(matches!(ops[2], CanvasOp::SetStrokeStyle(_)));
-        assert!(matches!(ops[3], CanvasOp::StrokeRect(10.0, 20.0, 100.0, 50.0)));
+        assert!(matches!(
+            ops[3],
+            CanvasOp::StrokeRect(10.0, 20.0, 100.0, 50.0)
+        ));
     }
 
     #[test]
@@ -681,7 +795,9 @@ mod tests {
         assert!(ops.len() >= 3);
         assert!(matches!(ops[0], CanvasOp::BeginPath));
         // 检查是否包含 Arc 操作
-        assert!(ops.iter().any(|op| matches!(op, CanvasOp::Arc(_, _, _, _, _, _))));
+        assert!(ops
+            .iter()
+            .any(|op| matches!(op, CanvasOp::Arc(_, _, _, _, _, _))));
         // 检查是否包含 Fill 操作
         assert!(ops.iter().any(|op| matches!(op, CanvasOp::Fill)));
     }
@@ -773,19 +889,17 @@ mod tests {
     fn test_group() {
         let group = DrawCmd::Group {
             label: Some("test".to_string()),
-            items: vec![
-                DrawCmd::Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 10.0,
-                    height: 10.0,
-                    fill: None,
-                    stroke: None,
-                    corner_radius: None,
-                    corner_radii: None,
-                    id: None,
-                },
-            ],
+            items: vec![DrawCmd::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+                fill: None,
+                stroke: None,
+                corner_radius: None,
+                corner_radii: None,
+                id: None,
+            }],
         };
 
         let ops = group.to_canvas_ops();

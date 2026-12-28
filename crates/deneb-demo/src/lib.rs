@@ -21,13 +21,18 @@ pub struct WasmArgs {
 /// 从命令行参数解析 --wasm 和 --deps
 pub fn parse_wasm_args() -> Option<WasmArgs> {
     let args: Vec<String> = std::env::args().collect();
-    let wasm_path = args.windows(2)
+    let wasm_path = args
+        .windows(2)
         .find(|w| w[0] == "--wasm")
         .map(|w| w[1].clone())?;
-    let deps_dir = args.windows(2)
+    let deps_dir = args
+        .windows(2)
         .find(|w| w[0] == "--deps")
         .map(|w| w[1].clone());
-    Some(WasmArgs { wasm_path, deps_dir })
+    Some(WasmArgs {
+        wasm_path,
+        deps_dir,
+    })
 }
 
 /// 从命令行参数解析 --theme

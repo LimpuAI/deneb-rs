@@ -2,8 +2,8 @@
 
 #[cfg(test)]
 mod tests {
-    use deneb_wit::*;
     use deneb_wit::convert::*;
+    use deneb_wit::*;
 
     #[test]
     fn test_field_value_conversion_roundtrip() {
@@ -34,13 +34,28 @@ mod tests {
 
     #[test]
     fn test_data_type_string_conversion() {
-        assert_eq!(str_to_data_type("quantitative"), Ok(deneb_core::DataType::Quantitative));
-        assert_eq!(str_to_data_type("temporal"), Ok(deneb_core::DataType::Temporal));
-        assert_eq!(str_to_data_type("nominal"), Ok(deneb_core::DataType::Nominal));
-        assert_eq!(str_to_data_type("ordinal"), Ok(deneb_core::DataType::Ordinal));
+        assert_eq!(
+            str_to_data_type("quantitative"),
+            Ok(deneb_core::DataType::Quantitative)
+        );
+        assert_eq!(
+            str_to_data_type("temporal"),
+            Ok(deneb_core::DataType::Temporal)
+        );
+        assert_eq!(
+            str_to_data_type("nominal"),
+            Ok(deneb_core::DataType::Nominal)
+        );
+        assert_eq!(
+            str_to_data_type("ordinal"),
+            Ok(deneb_core::DataType::Ordinal)
+        );
 
         // 大小写不敏感
-        assert_eq!(str_to_data_type("QUANTITATIVE"), Ok(deneb_core::DataType::Quantitative));
+        assert_eq!(
+            str_to_data_type("QUANTITATIVE"),
+            Ok(deneb_core::DataType::Quantitative)
+        );
 
         // 无效类型
         assert!(str_to_data_type("invalid").is_err());
@@ -117,8 +132,14 @@ mod tests {
         assert_eq!(table.columns[1].name, "y");
 
         // 验证数据
-        assert_eq!(table.columns[0].values[0], deneb_core::FieldValue::Numeric(1.0));
-        assert_eq!(table.columns[1].values[1], deneb_core::FieldValue::Numeric(4.0));
+        assert_eq!(
+            table.columns[0].values[0],
+            deneb_core::FieldValue::Numeric(1.0)
+        );
+        assert_eq!(
+            table.columns[1].values[1],
+            deneb_core::FieldValue::Numeric(4.0)
+        );
 
         // 反向转换
         let converted_back = data_table_to_wit_data_table(&table);
@@ -153,6 +174,7 @@ mod tests {
             live: None,
             interpolate: None,
             bar_mode: None,
+            ..Default::default()
         };
 
         let chart_spec = wit_chart_spec_to_chart_spec(wit_spec).unwrap();
@@ -169,7 +191,7 @@ mod tests {
         let wit_spec = WitChartSpec {
             mark: "bar".to_string(),
             x_field: "x".to_string(),
-            y_field: "".to_string(),  // 空字符串会导致问题
+            y_field: "".to_string(), // 空字符串会导致问题
             color_field: None,
             open_field: None,
             high_field: None,
@@ -192,6 +214,7 @@ mod tests {
             live: None,
             interpolate: None,
             bar_mode: None,
+            ..Default::default()
         };
 
         // 这个测试验证了错误处理路径
@@ -231,6 +254,7 @@ mod tests {
                 point: None,
                 pattern_color: None,
                 pattern_spacing: None,
+                fill_gradient: None,
             }],
             reference_lines: vec![WitReferenceLine {
                 axis: WitReferenceAxis::Y,
@@ -246,11 +270,15 @@ mod tests {
                     format: Some("{} s".to_string()),
                     max: None,
                     nice: Some(false),
-                number_format: None,
-                title: None,
-                band_padding: None,
-                values: None,
-                group_padding: None,
+                    number_format: None,
+                    title: None,
+                    band_padding: None,
+                    values: None,
+                    group_padding: None,
+                    tick_count: None,
+                    label_rotate: None,
+                    time_format: None,
+                    unit: None,
                 }),
                 y: Some(WitAxisStyle {
                     show: None,
@@ -258,11 +286,15 @@ mod tests {
                     format: None,
                     max: Some(120.0),
                     nice: None,
-                number_format: None,
-                title: None,
-                band_padding: None,
-                values: None,
-                group_padding: None,
+                    number_format: None,
+                    title: None,
+                    band_padding: None,
+                    values: None,
+                    group_padding: None,
+                    tick_count: None,
+                    label_rotate: None,
+                    time_format: None,
+                    unit: None,
                 }),
                 grid: None,
             }),
@@ -274,6 +306,7 @@ mod tests {
             live: None,
             interpolate: None,
             bar_mode: None,
+            ..Default::default()
         };
 
         let spec = wit_chart_spec_to_chart_spec(wit_spec).unwrap();
@@ -288,9 +321,18 @@ mod tests {
 
         // 参考线
         assert_eq!(spec.reference_lines.len(), 1);
-        assert_eq!(spec.reference_lines[0].axis, deneb_component::ReferenceAxis::Y);
-        assert_eq!(spec.reference_lines[0].value, deneb_component::ReferenceValue::Now);
-        assert_eq!(spec.reference_lines[0].style, deneb_component::ReferenceLineStyle::Solid);
+        assert_eq!(
+            spec.reference_lines[0].axis,
+            deneb_component::ReferenceAxis::Y
+        );
+        assert_eq!(
+            spec.reference_lines[0].value,
+            deneb_component::ReferenceValue::Now
+        );
+        assert_eq!(
+            spec.reference_lines[0].style,
+            deneb_component::ReferenceLineStyle::Solid
+        );
 
         // 轴配置
         let cfg = spec.axis_config.unwrap();
@@ -387,8 +429,6 @@ mod tests {
     #[cfg(feature = "csv")]
     #[test]
     fn test_parse_csv_basic() {
-        
-
         // 这个测试需要 CSV feature 启用
         let csv_data = b"x,y\n1,2\n3,4";
         let result = parse_data(csv_data, "csv");
@@ -409,18 +449,17 @@ mod tests {
 
     #[test]
     fn test_hit_test_with_region() {
-        let regions = vec![
-            WitHitRegion {
-                index: 0,
-                series: None,
-                bounds_x: 10.0,
-                bounds_y: 20.0,
-                bounds_w: 100.0,
-                bounds_h: 50.0,
-                datum: vec![],
-                hover: None,
-            },
-        ];
+        let regions = vec![WitHitRegion {
+            index: 0,
+            series: None,
+            bounds_x: 10.0,
+            bounds_y: 20.0,
+            bounds_w: 100.0,
+            bounds_h: 50.0,
+            datum: vec![],
+            hover: None,
+            ..Default::default()
+        }];
 
         // 测试命中
         let hit = hit_test(&regions, 50.0, 40.0, 0.0);
@@ -431,8 +470,8 @@ mod tests {
         assert!(hit.is_none());
 
         // 测试 tolerance
-        let hit = hit_test(&regions, 115.0, 40.0, 5.0);  // 稍微超出边界
-        assert!(hit.is_some());  // tolerance 应该让它命中
+        let hit = hit_test(&regions, 115.0, 40.0, 5.0); // 稍微超出边界
+        assert!(hit.is_some()); // tolerance 应该让它命中
     }
 
     #[test]
@@ -464,6 +503,7 @@ mod tests {
             live: None,
             interpolate: None,
             bar_mode: None,
+            ..Default::default()
         };
 
         let json = serde_json::to_string(&spec).unwrap();
@@ -497,7 +537,9 @@ mod tests {
 
         // 验证 base64 解码
         use base64::Engine;
-        let decoded = base64::engine::general_purpose::STANDARD.decode(&input.data).unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&input.data)
+            .unwrap();
         assert_eq!(String::from_utf8(decoded).unwrap(), "Hello World");
     }
 
@@ -508,6 +550,7 @@ mod tests {
         let output = ComponentOutput {
             result: WitRenderResult {
                 layers: vec![],
+                ..Default::default()
             },
         };
 
@@ -515,109 +558,125 @@ mod tests {
         assert!(json.contains("layers"));
     }
 
-#[test]
-fn test_v5_scene_fidelity_fields_passthrough() {
-    // 场景保真扩面:interpolate / bar-mode / pattern-cap / 轴三字段
-    let wit_spec = WitChartSpec {
-        mark: "line".to_string(),
-        x_field: "t".to_string(),
-        y_field: "v".to_string(),
-        color_field: Some("series".to_string()),
-        interpolate: Some(WitInterpolateMethod::Monotone),
-        bar_mode: None,
-        series_style: vec![WitSeriesStyle {
-            field_value: "*".to_string(),
-            color: Some("#aa0000".to_string()),
-            stroke_width: None,
-            dash: None,
-            pattern: Some(WitFillPattern::Hatch),
-            fill_opacity: None,
-            pattern_cap: Some(0.4),
-            point: None,
-            pattern_color: None,
-            pattern_spacing: None,
-        }],
-        axis_config: Some(WitAxisConfig {
-            x: None,
-            y: Some(WitAxisStyle {
-                show: None,
-                position: Some(WitAxisPosition::Right),
-                format: Some("${}".to_string()),
-                max: None,
-                nice: None,
-                number_format: Some(",".to_string()),
-                title: Some(String::new()),
-                band_padding: Some(0.1),
-                values: None,
-                group_padding: None,
+    #[test]
+    fn test_v5_scene_fidelity_fields_passthrough() {
+        // 场景保真扩面:interpolate / bar-mode / pattern-cap / 轴三字段
+        let wit_spec = WitChartSpec {
+            mark: "line".to_string(),
+            x_field: "t".to_string(),
+            y_field: "v".to_string(),
+            color_field: Some("series".to_string()),
+            interpolate: Some(WitInterpolateMethod::Monotone),
+            bar_mode: None,
+            series_style: vec![WitSeriesStyle {
+                field_value: "*".to_string(),
+                color: Some("#aa0000".to_string()),
+                stroke_width: None,
+                dash: None,
+                pattern: Some(WitFillPattern::Hatch),
+                fill_opacity: None,
+                pattern_cap: Some(0.4),
+                point: None,
+                pattern_color: None,
+                pattern_spacing: None,
+                fill_gradient: None,
+            }],
+            axis_config: Some(WitAxisConfig {
+                x: None,
+                y: Some(WitAxisStyle {
+                    show: None,
+                    position: Some(WitAxisPosition::Right),
+                    format: Some("${}".to_string()),
+                    max: None,
+                    nice: None,
+                    number_format: Some(",".to_string()),
+                    title: Some(String::new()),
+                    band_padding: Some(0.1),
+                    values: None,
+                    group_padding: None,
+                    tick_count: None,
+                    label_rotate: None,
+                    time_format: None,
+                    unit: None,
+                }),
+                grid: None,
             }),
-            grid: None,
-        }),
-        reference_lines: Vec::new(),
-        open_field: None,
-        high_field: None,
-        low_field: None,
-        close_field: None,
-        theta_field: None,
-        size_field: None,
-        width: 400.0,
-        height: 300.0,
-        title: None,
-        animation: Some(WitAnimationConfig { disable: true, ..Default::default() }),
-        value_labels: None,
-        bar_radius: None,
-        margin: None,
-        legend: None,
-        font_size: None,
-        live: None,
-    };
-    let spec = wit_chart_spec_to_chart_spec(wit_spec).unwrap();
+            reference_lines: Vec::new(),
+            open_field: None,
+            high_field: None,
+            low_field: None,
+            close_field: None,
+            theta_field: None,
+            size_field: None,
+            width: 400.0,
+            height: 300.0,
+            title: None,
+            animation: Some(WitAnimationConfig {
+                disable: true,
+                ..Default::default()
+            }),
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: None,
+            ..Default::default()
+        };
+        let spec = wit_chart_spec_to_chart_spec(wit_spec).unwrap();
 
-    // interpolate → spec
-    assert_eq!(spec.interpolate, Some(deneb_component::Interpolate::Monotone));
-    // pattern-cap → per-series 样式
-    let style = spec.series_style_for(Some("*")).unwrap();
-    assert_eq!(style.pattern_cap, Some(0.4));
-    assert_eq!(style.pattern, Some(deneb_component::FillPattern::Hatch));
-    // 轴三字段
-    let axis = spec.axis_config.as_ref().unwrap();
-    let y = axis.y.as_ref().unwrap();
-    assert_eq!(y.number_format.as_deref(), Some(","));
-    assert_eq!(y.title.as_deref(), Some(""));
-    assert_eq!(y.band_padding, Some(0.1));
-    // bar-mode 缺省 = None(stack 语义由渲染层裁定)
-    assert_eq!(spec.bar_mode, None);
+        // interpolate → spec
+        assert_eq!(
+            spec.interpolate,
+            Some(deneb_component::Interpolate::Monotone)
+        );
+        // pattern-cap → per-series 样式
+        let style = spec.series_style_for(Some("*")).unwrap();
+        assert_eq!(style.pattern_cap, Some(0.4));
+        assert_eq!(style.pattern, Some(deneb_component::FillPattern::Hatch));
+        // 轴三字段
+        let axis = spec.axis_config.as_ref().unwrap();
+        let y = axis.y.as_ref().unwrap();
+        assert_eq!(y.number_format.as_deref(), Some(","));
+        assert_eq!(y.title.as_deref(), Some(""));
+        assert_eq!(y.band_padding, Some(0.1));
+        // bar-mode 缺省 = None(stack 语义由渲染层裁定)
+        assert_eq!(spec.bar_mode, None);
 
-    // bar-mode 显式 group
-    let wit_group = WitChartSpec {
-        mark: "bar".to_string(),
-        x_field: "category".to_string(),
-        y_field: "value".to_string(),
-        color_field: None,
-        bar_mode: Some(WitBarMode::Group),
-        interpolate: Some(WitInterpolateMethod::Basis),
-        series_style: Vec::new(),
-        reference_lines: Vec::new(),
-        axis_config: None,
-        open_field: None,
-        high_field: None,
-        low_field: None,
-        close_field: None,
-        theta_field: None,
-        size_field: None,
-        width: 400.0,
-        height: 300.0,
-        title: None,
-        animation: Some(WitAnimationConfig { disable: true, ..Default::default() }),
-        value_labels: None,
-        bar_radius: None,
-        margin: None,
-        legend: None,
-        font_size: None,
-        live: None,
-    };
-    let spec = wit_chart_spec_to_chart_spec(wit_group).unwrap();
-    assert_eq!(spec.bar_mode, Some(deneb_component::BarMode::Group));
-    assert_eq!(spec.interpolate, Some(deneb_component::Interpolate::Basis));
-}
+        // bar-mode 显式 group
+        let wit_group = WitChartSpec {
+            mark: "bar".to_string(),
+            x_field: "category".to_string(),
+            y_field: "value".to_string(),
+            color_field: None,
+            bar_mode: Some(WitBarMode::Group),
+            interpolate: Some(WitInterpolateMethod::Basis),
+            series_style: Vec::new(),
+            reference_lines: Vec::new(),
+            axis_config: None,
+            open_field: None,
+            high_field: None,
+            low_field: None,
+            close_field: None,
+            theta_field: None,
+            size_field: None,
+            width: 400.0,
+            height: 300.0,
+            title: None,
+            animation: Some(WitAnimationConfig {
+                disable: true,
+                ..Default::default()
+            }),
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: None,
+            ..Default::default()
+        };
+        let spec = wit_chart_spec_to_chart_spec(wit_group).unwrap();
+        assert_eq!(spec.bar_mode, Some(deneb_component::BarMode::Group));
+        assert_eq!(spec.interpolate, Some(deneb_component::Interpolate::Basis));
+    }
 }

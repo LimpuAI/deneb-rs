@@ -18,16 +18,28 @@ pub mod spec;
 pub mod theme;
 
 pub use chart::{
-    AreaChart, BarChart, BoxPlotChart, CandlestickChart, ChartOutput, ChordChart, ContourChart,
-    HeatmapChart, HistogramChart, LineChart, PieChart, RadarChart, SankeyChart, ScatterChart,
-    StripChart, WaterfallChart,
+    AreaChart, BarChart, BoxPlotChart, CalendarChart, CandlestickChart, ChartOutput, ChordChart,
+    ContourChart, HeatmapChart, HistogramChart, LineChart, NetworkChart, ParallelChart, PieChart,
+    RadarChart, SankeyChart, ScatterChart, StripChart, TreemapChart, WaterfallChart,
 };
+pub mod annotations;
+pub mod conditions;
+pub mod data_zoom;
+pub mod mark;
+pub mod presets;
+pub mod scene;
+pub mod tooltip_model;
+pub mod transition;
 pub use error::ComponentError;
 pub use layout::{compute_layout, AxisLayout, LayoutResult, Orientation, PlotArea, TickCalculator};
 pub use spec::{
-    Aggregate, AxisConfig, AxisPosition, AxisStyle, BarMode, ChartSpec, ChartSpecBuilder, Encoding,
-    Field, FillPattern, GridStyle, Interpolate, Mark, ReferenceAxis, ReferenceLine,
-    ReferenceLineStyle, ReferenceValue, SeriesStyle, ValueLabelsConfig,
+    Aggregate, Annotation, AxisConfig, AxisPosition, AxisStyle, BarMode, ChartSpec,
+    ChartSpecBuilder, ColorScaleConfig, ConditionRule, DataZoomAxis, DataZoomConfig, Encoding,
+    Field, FillGradient, FillPattern, GridStyle, Interpolate, LabelRule, LegendPartConfig, Mark,
+    MarkLabelConfig, MarkLine, MarkPoint, MatchKind, OverlayLayer, PartToggle, PartsConfig,
+    ReferenceAxis, ReferenceLine, ReferenceLineStyle, ReferenceValue, SeriesStyle, SpecViewport,
+    TooltipConfig, TooltipRowTemplate, TooltipTrigger, TransitionConfig, TransitionKind,
+    ValueLabelsConfig, ZoomConfig,
 };
 pub use theme::{
     CappuccinoTheme, DarkTheme, DefaultTheme, ForestTheme, LayoutConfig, Margin, NordicTheme,

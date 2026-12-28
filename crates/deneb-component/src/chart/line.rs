@@ -15,6 +15,7 @@ use std::collections::HashMap;
 enum NumericScale {
     Linear(LinearScale),
     Time(TimeScale),
+    Band(BandScale),
 }
 
 impl NumericScale {
@@ -22,6 +23,20 @@ impl NumericScale {
         match self {
             NumericScale::Linear(s) => s.map(input),
             NumericScale::Time(s) => s.map(input),
+            NumericScale::Band(s) => s.band_center(&input.to_string()).unwrap_or(0.0),
+        }
+    }
+
+    fn map_value(&self, value: &FieldValue) -> Option<f64> {
+        match self {
+            NumericScale::Linear(s) => value.as_numeric().map(|v| s.map(v)),
+            NumericScale::Time(s) => value
+                .as_timestamp()
+                .or_else(|| value.as_numeric())
+                .map(|v| s.map(v)),
+            NumericScale::Band(s) => {
+                crate::chart::shared::category_text(value).and_then(|text| s.band_center(&text))
+            }
         }
     }
 }
@@ -71,16 +86,31 @@ impl LineChart {
         // 4. 按系列分组数据（color encoding 分组）
         let series = Self::group_data_by_series(spec, data);
 
-        // 5. 为每个系列生成折线路径
-        let palette = theme.palette(series.len().max(1));
+        // 5. 为每个系列生成折线路径（隐藏系列仍占原调色板槽，余下系列颜色不漂移）
+        let palette_slots = series.len()
+            + if spec.layers.is_empty() {
+                spec.hidden_series.len()
+            } else {
+                0
+            };
+        let palette = theme.palette(palette_slots.max(1));
         let mut line_commands = Vec::new();
         let mut legend_colors = Vec::new();
         let mut all_hit_regions = Vec::new();
         let mut value_label_anchors = Vec::new();
 
         for (series_idx, (series_key, series_data)) in series.iter().enumerate() {
+            let hidden_before = if spec.layers.is_empty() {
+                let key = series_key.as_deref().unwrap_or("");
+                spec.hidden_series
+                    .iter()
+                    .filter(|h| h.as_str() < key)
+                    .count()
+            } else {
+                0
+            };
             let palette_color = palette
-                .get(series_idx % palette.len())
+                .get((series_idx + hidden_before) % palette.len())
                 .unwrap_or(&palette[0])
                 .clone();
             // v5 per-series 样式覆盖(color encoding 字段值匹配,"*" 通配)
@@ -132,16 +162,59 @@ impl LineChart {
                 points.clone()
             };
 
-            // 生成折线路径(v5 interpolate 面:linear 直连缺省 / monotone
-            // 单调样条 / step 阶梯 / basis B 样条——插值器单源 interpolate.rs)
-            let line_cmd = Self::generate_line_path(
-                &downsampled_points,
-                &color,
-                stroke_width,
-                dash,
-                spec.interpolate.unwrap_or(crate::spec::Interpolate::Linear),
-            );
-            line_commands.push(line_cmd);
+            // 条件样式：按点解析覆盖色（无条件时保持单路径原路径）
+            let condition_colors: Vec<Option<String>> = series_data
+                .iter()
+                .map(|&row_idx| {
+                    crate::conditions::condition_override(
+                        spec,
+                        data,
+                        row_idx,
+                        series_key.as_deref(),
+                        None,
+                    )
+                    .and_then(|(c, _)| c)
+                })
+                .collect();
+            let has_condition = condition_colors.iter().any(Option::is_some);
+            let interpolate = spec.interpolate.unwrap_or(crate::spec::Interpolate::Linear);
+            if has_condition && points.len() == downsampled_points.len() && points.len() <= 10000 {
+                let mut start = 0usize;
+                while start < points.len() {
+                    let seg_color = condition_colors[start]
+                        .clone()
+                        .unwrap_or_else(|| color.clone());
+                    let mut end = start + 1;
+                    while end < points.len()
+                        && condition_colors[end]
+                            .clone()
+                            .unwrap_or_else(|| color.clone())
+                            == seg_color
+                    {
+                        end += 1;
+                    }
+                    // 段尾带入相邻点以闭合线段（颜色切换处不留缺口）
+                    let take_end = (end + 1).min(points.len());
+                    let slice = &points[start..take_end];
+                    line_commands.push(Self::generate_line_path(
+                        slice,
+                        &seg_color,
+                        stroke_width,
+                        dash.clone(),
+                        interpolate,
+                    ));
+                    start = end;
+                }
+            } else {
+                let line_cmd = Self::generate_line_path(
+                    &downsampled_points,
+                    &color,
+                    stroke_width,
+                    dash,
+                    interpolate,
+                );
+                line_commands.push(line_cmd);
+            }
 
             // 生成 HitRegion(全局索引从当前累计长度起算 — 命令身份关联键)
             let base = all_hit_regions.len();
@@ -160,11 +233,15 @@ impl LineChart {
             if show_points {
                 let white = theme.background_color().to_string();
                 for (i, &(x, y)) in points.iter().enumerate() {
+                    let point_color = condition_colors
+                        .get(i)
+                        .and_then(|c| c.clone())
+                        .unwrap_or_else(|| color.clone());
                     line_commands.push(DrawCmd::Circle {
                         cx: x,
                         cy: y,
                         r: 2.5,
-                        fill: Some(FillStyle::Color(color.to_string())),
+                        fill: Some(FillStyle::Color(point_color)),
                         stroke: Some(StrokeStyle::WithWidth {
                             color: white.clone(),
                             width: 1.0,
@@ -246,7 +323,7 @@ impl LineChart {
         }
 
         // Legend 层(v5 legend 面:None = ≥2 系列自动,false 恒隐,true 恒显;
-        // T26;v5 per-series 颜色覆盖同步进图例)
+        // per-series 颜色覆盖同步进图例)
         if spec.legend_visible(series.len()) {
             let labels: Vec<String> = series
                 .iter()
@@ -339,19 +416,35 @@ impl LineChart {
                     reason: format!("column '{}' not found", x_field.name),
                 })?;
 
-        let (min, max) = Self::get_numeric_range(column)?;
-
         let range = (plot_area.x, plot_area.x + plot_area.width);
+        let padding = spec
+            .axis_config
+            .as_ref()
+            .and_then(|cfg| cfg.x.as_ref())
+            .and_then(|s| s.band_padding)
+            .map(|p| p.clamp(0.0, 0.6))
+            .unwrap_or(0.3);
 
-        let scale = match x_field.data_type {
+        let scale: NumericScale = match x_field.data_type {
             DataType::Quantitative => {
+                let (min, max) = Self::get_numeric_range(column)?;
                 NumericScale::Linear(LinearScale::new(min, max, range.0, range.1))
             }
-            DataType::Temporal => NumericScale::Time(TimeScale::new(min, max, range.0, range.1)),
-            _ => {
-                return Err(ComponentError::InvalidConfig {
-                    reason: format!("x axis does not support {:?} type", x_field.data_type),
-                })
+            DataType::Temporal => {
+                let (min, max) = Self::get_numeric_range(column)?;
+                NumericScale::Time(TimeScale::new(min, max, range.0, range.1))
+            }
+            DataType::Nominal | DataType::Ordinal => {
+                let mut cats: Vec<String> = Vec::new();
+                for v in &column.values {
+                    let Some(text) = crate::chart::shared::category_text(v) else {
+                        continue;
+                    };
+                    if !cats.iter().any(|c| c == &text) {
+                        cats.push(text);
+                    }
+                }
+                NumericScale::Band(BandScale::new(cats, range.0, range.1, padding))
             }
         };
 
@@ -382,6 +475,12 @@ impl LineChart {
 
         let range = (plot_area.y + plot_area.height, plot_area.y); // Y 轴翻转
 
+        // 共享域覆盖（复合层编排）：左轴各层与主轴共用同一值域
+        if let Some((omin, omax)) = spec.y_domain_override {
+            return Ok(NumericScale::Linear(LinearScale::new(
+                omin, omax, range.0, range.1,
+            )));
+        }
         // v5 nice-domain 面：域上界策略单源（与布局轴刻度同策略）
         let max = crate::layout::resolve_y_domain_max(spec, max);
 
@@ -499,11 +598,10 @@ impl LineChart {
                     reason: format!("row index {} out of bounds", i),
                 })?;
 
-            let x_num = x_value
-                .as_numeric()
-                .or_else(|| x_value.as_timestamp())
+            let px = x_scale
+                .map_value(x_value)
                 .ok_or_else(|| ComponentError::InvalidConfig {
-                    reason: format!("x value at row {} is not numeric", i),
+                    reason: format!("x value at row {} cannot be mapped by x scale", i),
                 })?;
 
             let y_num = y_value
@@ -513,7 +611,6 @@ impl LineChart {
                     reason: format!("y value at row {} is not numeric", i),
                 })?;
 
-            let px = x_scale.map(x_num);
             let py = y_scale.map(y_num);
 
             points.push((px, py));
@@ -821,21 +918,26 @@ mod tests {
             point: Some(false),
             pattern_color: None,
             pattern_spacing: None,
+            fill_gradient: None,
         });
-        assert_eq!(count_markers(&spec, &create_test_data()), 0, "显式 false 关断顶点标记");
+        assert_eq!(
+            count_markers(&spec, &create_test_data()),
+            0,
+            "显式 false 关断顶点标记"
+        );
         // >200 点 + point:true = 标记照画(强制开)。
-        let big: Vec<FieldValue> = (0..220)
-            .map(|i| FieldValue::Numeric(i as f64))
-            .collect();
+        let big: Vec<FieldValue> = (0..220).map(|i| FieldValue::Numeric(i as f64)).collect();
         let big_data = DataTable::with_columns(vec![
             Column::new("x", DataType::Quantitative, big.clone()),
             Column::new(
                 "y",
                 DataType::Quantitative,
-                big.iter().map(|v| match v {
-                    FieldValue::Numeric(n) => FieldValue::Numeric(n * 0.1),
-                    _ => unreachable!(),
-                }).collect(),
+                big.iter()
+                    .map(|v| match v {
+                        FieldValue::Numeric(n) => FieldValue::Numeric(n * 0.1),
+                        _ => unreachable!(),
+                    })
+                    .collect(),
             ),
         ]);
         let mut force = create_test_spec();
@@ -850,6 +952,7 @@ mod tests {
             point: Some(true),
             pattern_color: None,
             pattern_spacing: None,
+            fill_gradient: None,
         });
         assert_eq!(
             count_markers(&force, &big_data),
@@ -967,9 +1070,10 @@ mod tests {
                 pattern: None,
                 fill_opacity: None,
                 pattern_cap: None,
-            point: None,
-            pattern_color: None,
-            pattern_spacing: None,
+                point: None,
+                pattern_color: None,
+                pattern_spacing: None,
+                fill_gradient: None,
             })
             .build()
             .unwrap()
@@ -1140,7 +1244,6 @@ mod tests {
 mod monotone_tests {
     use super::super::interpolate::monotone_segments;
     use super::*;
-    
 
     #[test]
     fn monotone_no_overshoot_on_monotone_data() {
@@ -1194,20 +1297,28 @@ mod interpolate_tests {
 
     fn s_curve_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("t", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(2.0),
-                FieldValue::Numeric(3.0),
-                FieldValue::Numeric(4.0),
-            ]),
-            Column::new("v", DataType::Quantitative, vec![
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(2.0),
-                FieldValue::Numeric(6.0),
-                FieldValue::Numeric(9.0),
-                FieldValue::Numeric(10.0),
-            ]),
+            Column::new(
+                "t",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(2.0),
+                    FieldValue::Numeric(3.0),
+                    FieldValue::Numeric(4.0),
+                ],
+            ),
+            Column::new(
+                "v",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(2.0),
+                    FieldValue::Numeric(6.0),
+                    FieldValue::Numeric(9.0),
+                    FieldValue::Numeric(10.0),
+                ],
+            ),
         ])
     }
 
@@ -1277,7 +1388,9 @@ mod interpolate_tests {
                 assert_eq!(shape, (1, 8, 0, 0), "step-after: 每段水平+竖直");
                 // 相邻两段:先行/后至共用竖直 x(水平段 y 保持前值,竖直段落地)
                 for pair in segments[1..].chunks(2) {
-                    if let (PathSegment::LineTo(x0, y0), PathSegment::LineTo(x1, y1)) = (&pair[0], &pair[1]) {
+                    if let (PathSegment::LineTo(x0, y0), PathSegment::LineTo(x1, y1)) =
+                        (&pair[0], &pair[1])
+                    {
                         assert_eq!(x0, x1, "竖直后至 x 不变: {x0} vs {x1}");
                         assert!((y0 - y1).abs() > 1e-9, "阶梯逐点换行 y: {y0} vs {y1}");
                     }

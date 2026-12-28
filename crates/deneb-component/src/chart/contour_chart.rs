@@ -3,14 +3,14 @@
 //! 将 ChartSpec 和 DataTable 渲染为等高线图的 Canvas 指令。
 //! 使用 deneb_core::algorithm::contour::marching_squares 提取等值线。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::PlotArea;
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
-use deneb_core::*;
-use deneb_core::algorithm::contour::{marching_squares, close_open_path_at_boundary};
+use deneb_core::algorithm::contour::{close_open_path_at_boundary, marching_squares};
 use deneb_core::scale::{LinearScale, Scale};
+use deneb_core::*;
 
 /// ContourChart 渲染器
 pub struct ContourChart;
@@ -20,8 +20,8 @@ const DEFAULT_NUM_LEVELS: usize = 8;
 
 /// 等高线颜色梯度（从低到高）
 const CONTOUR_COLORS: &[&str] = &[
-    "#313695", "#4575b4", "#74add1", "#abd9e9",
-    "#fee090", "#fdae61", "#f46d43", "#d73027", "#a50026",
+    "#313695", "#4575b4", "#74add1", "#abd9e9", "#fee090", "#fdae61", "#f46d43", "#d73027",
+    "#a50026",
 ];
 
 impl ContourChart {
@@ -57,9 +57,7 @@ impl ContourChart {
         }
 
         // 5. 构建 2D 网格
-        let (grid, _x_range, _y_range, x_scale, y_scale) = Self::build_grid(
-            &points, &plot_area,
-        );
+        let (grid, _x_range, _y_range, x_scale, y_scale) = Self::build_grid(&points, &plot_area);
 
         // 6. 计算等高线级别
         let levels = Self::compute_levels(&grid);
@@ -73,14 +71,20 @@ impl ContourChart {
         let mut layers = RenderLayers::new();
         let mut hit_regions = Vec::new();
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         let data_commands = Self::render_contours(theme, &contours, &grid, x_scr, y_scr);
         layers.update_layer(LayerKind::Data, data_commands);
 
         // 标题层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         // 为数据点创建 HitRegion
@@ -152,10 +156,16 @@ impl ContourChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -169,22 +179,37 @@ impl ContourChart {
         spec: &ChartSpec,
         data: &DataTable,
     ) -> Result<Vec<(f64, f64, f64)>, ComponentError> {
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| ComponentError::InvalidConfig {
-            reason: "x encoding is required".to_string(),
-        })?;
-        let y_field = spec.encoding.y.as_ref().ok_or_else(|| ComponentError::InvalidConfig {
-            reason: "y encoding is required".to_string(),
-        })?;
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
+                reason: "x encoding is required".to_string(),
+            })?;
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
+                reason: "y encoding is required".to_string(),
+            })?;
 
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| ComponentError::InvalidConfig {
-            reason: format!("x field '{}' not found in data", x_field.name),
-        })?;
-        let y_column = data.get_column(&y_field.name).ok_or_else(|| ComponentError::InvalidConfig {
-            reason: format!("y field '{}' not found in data", y_field.name),
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found in data", x_field.name),
+                })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("y field '{}' not found in data", y_field.name),
+                })?;
 
         // color 字段作为值；若无 color 编码，y 字段既当位置又当值
-        let value_column = spec.encoding.color.as_ref()
+        let value_column = spec
+            .encoding
+            .color
+            .as_ref()
             .and_then(|field| data.get_column(&field.name))
             .unwrap_or(y_column);
 
@@ -207,7 +232,13 @@ impl ContourChart {
     fn build_grid(
         points: &[(f64, f64, f64)],
         plot_area: &PlotArea,
-    ) -> (Vec<Vec<f64>>, (f64, f64), (f64, f64), LinearScale, LinearScale) {
+    ) -> (
+        Vec<Vec<f64>>,
+        (f64, f64),
+        (f64, f64),
+        LinearScale,
+        LinearScale,
+    ) {
         // 计算数据范围
         let x_min = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
         let x_max = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
@@ -229,8 +260,16 @@ impl ContourChart {
         let mut grid = vec![vec![0.0; ncols]; nrows];
         let mut count = vec![vec![0usize; ncols]; nrows];
 
-        let dx = if x_max > x_min { (x_max - x_min) / ncols as f64 } else { 1.0 };
-        let dy = if y_max > y_min { (y_max - y_min) / nrows as f64 } else { 1.0 };
+        let dx = if x_max > x_min {
+            (x_max - x_min) / ncols as f64
+        } else {
+            1.0
+        };
+        let dy = if y_max > y_min {
+            (y_max - y_min) / nrows as f64
+        } else {
+            1.0
+        };
 
         // 将数据点分配到网格单元
         for &(x, y, v) in points {
@@ -259,7 +298,9 @@ impl ContourChart {
                     let mut cnt = 0;
                     for dr in -1i32..=1 {
                         for dc in -1i32..=1 {
-                            if dr == 0 && dc == 0 { continue; }
+                            if dr == 0 && dc == 0 {
+                                continue;
+                            }
                             let nr = (r as i32 + dr) as usize;
                             let nc = (c as i32 + dc) as usize;
                             if nr < nrows && nc < ncols && count[nr][nc] > 0 {
@@ -295,9 +336,7 @@ impl ContourChart {
 
         let n_levels = DEFAULT_NUM_LEVELS;
         let step = (max - min) / (n_levels + 1) as f64;
-        (1..=n_levels)
-            .map(|i| min + i as f64 * step)
-            .collect()
+        (1..=n_levels).map(|i| min + i as f64 * step).collect()
     }
 
     /// 渲染等高线
@@ -362,7 +401,7 @@ impl ContourChart {
                     dash: None,
                     line_cap: None,
                     id: None,
-});
+                });
             }
         }
 
@@ -379,7 +418,10 @@ impl ContourChart {
         let mut layers = RenderLayers::new();
         let mut hit_regions = Vec::new();
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, plot_area),
+        );
 
         let mut data_output = RenderOutput::new();
 
@@ -414,7 +456,7 @@ impl ContourChart {
                     fill: Some(FillStyle::Color(theme.series_color(0).to_string())),
                     stroke: None,
                     id: Some(idx as u32),
-});
+                });
 
                 let region = HitRegion::from_rect(
                     sx - point_radius,
@@ -433,7 +475,10 @@ impl ContourChart {
         layers.update_layer(LayerKind::Data, data_output);
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -456,7 +501,7 @@ impl ContourChart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{Encoding, Mark, Field};
+    use crate::spec::{Encoding, Field, Mark};
     use crate::theme::DefaultTheme;
 
     fn create_contour_data() -> DataTable {
@@ -537,18 +582,21 @@ mod tests {
         let spec = create_contour_spec();
         let theme = DefaultTheme;
         let data = DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(2.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(3.0),
-                FieldValue::Numeric(4.0),
-            ]),
-            Column::new("value", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(1.0), FieldValue::Numeric(2.0)],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(3.0), FieldValue::Numeric(4.0)],
+            ),
+            Column::new(
+                "value",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(10.0), FieldValue::Numeric(20.0)],
+            ),
         ]);
 
         let result = ContourChart::render(&spec, &theme, &data);
@@ -589,9 +637,8 @@ mod tests {
     fn test_contour_validate_missing_field() {
         let spec = create_contour_spec();
         let theme = DefaultTheme;
-        let data = DataTable::with_columns(vec![
-            Column::new("wrong", DataType::Quantitative, vec![]),
-        ]);
+        let data =
+            DataTable::with_columns(vec![Column::new("wrong", DataType::Quantitative, vec![])]);
 
         let result = ContourChart::render(&spec, &theme, &data);
         assert!(result.is_err());

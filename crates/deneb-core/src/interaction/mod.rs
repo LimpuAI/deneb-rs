@@ -115,6 +115,10 @@ pub struct HitRegion {
     pub data: Vec<FieldValue>,
     /// 声明式 hover 效果(宿主对 draw-cmd.id == index 的指令采样渲染;None = 无)
     pub hover: Option<HoverEffect>,
+    /// 语义部件归属（None = 图表 mark；"annotation" 等由场景层携带）
+    pub part: Option<String>,
+    /// 部件附加字段（注解 id/kind/text 等非表格 datum）
+    pub meta: Vec<(String, FieldValue)>,
 }
 
 impl HitRegion {
@@ -131,12 +135,26 @@ impl HitRegion {
             bounds,
             data,
             hover: None,
+            part: None,
+            meta: Vec::new(),
         }
     }
 
     /// 附着声明式 hover 效果(builder 风格)
     pub fn with_hover(mut self, hover: HoverEffect) -> Self {
         self.hover = Some(hover);
+        self
+    }
+
+    /// 语义部件归属（如 "annotation"）
+    pub fn with_part(mut self, part: impl Into<String>) -> Self {
+        self.part = Some(part.into());
+        self
+    }
+
+    /// 附加语义字段（非表格列；注解 id/kind/text 等）
+    pub fn with_meta(mut self, key: impl Into<String>, value: FieldValue) -> Self {
+        self.meta.push((key.into(), value));
         self
     }
 
@@ -335,7 +353,10 @@ mod tests {
 
     #[test]
     fn test_hit_result_creation() {
-        let data = vec![FieldValue::Numeric(42.0), FieldValue::Text("test".to_string())];
+        let data = vec![
+            FieldValue::Numeric(42.0),
+            FieldValue::Text("test".to_string()),
+        ];
         let result = HitResult::new(5, Some(2), 3.5, data.clone());
 
         assert_eq!(result.index, 5);

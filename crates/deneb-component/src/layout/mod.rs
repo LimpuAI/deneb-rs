@@ -52,6 +52,8 @@ pub struct AxisLayout {
     /// 轴可见性（v5 轴配置 axis-style.show；false 时轴线/刻度/标签不渲染，
     /// grid 仍由 tick_positions 驱动 — 缺省 true）
     pub show: bool,
+    /// 刻度标签旋转角度（度；None = 0）
+    pub label_rotate: Option<f64>,
 }
 
 impl AxisLayout {
@@ -70,6 +72,7 @@ impl AxisLayout {
             tick_values,
             tick_labels,
             show: true,
+            label_rotate: None,
         }
     }
 }
@@ -232,6 +235,43 @@ pub fn apply_y_domain_policy(y_style: Option<&crate::spec::AxisStyle>, data_max:
     nice_ceiling(data_max)
 }
 
+/// 基于「数据跨度」的 nice 上界：价格型/窄幅区间（K 线、均线）按
+/// `max / 5` 选档会把 17,000–18,000 抬到 20,000，导致图形只占底部一小段；
+/// 以 `range / 5` 选档并按 max 对齐档位，保留 headroom 同时贴合数据跨度。
+pub fn apply_y_domain_policy_range(
+    y_style: Option<&crate::spec::AxisStyle>,
+    data_min: f64,
+    data_max: f64,
+) -> f64 {
+    if let Some(style) = y_style {
+        if let Some(max) = style.max {
+            if max.is_finite() {
+                return max;
+            }
+        }
+        if matches!(style.nice, Some(false)) {
+            return data_max;
+        }
+    }
+    if !data_max.is_finite() || data_max <= 0.0 {
+        return data_max;
+    }
+    let span = (data_max - data_min).abs();
+    if !span.is_finite() || span <= 0.0 {
+        return nice_ceiling(data_max);
+    }
+    let step = TickCalculator::nice_step(span / 5.0);
+    if !step.is_finite() || step <= 0.0 {
+        return nice_ceiling(data_max);
+    }
+    let ceil = (data_max / step).ceil() * step;
+    if ceil > data_max + step * 1e-6 {
+        ceil
+    } else {
+        data_max + step * 0.1
+    }
+}
+
 /// d3 式 nice 上界：数据 max 向上取整到刻度档位；恰在档位上（已无
 /// headroom）时 ×1.1 兜底。非正/非有限值原样返回。
 fn nice_ceiling(data_max: f64) -> f64 {
@@ -338,7 +378,80 @@ pub fn compute_layout<T: crate::theme::Theme>(
 ) -> LayoutResult {
     // v5 per-chart 边距覆盖(spec.margin > 主题 margin — sparkline 极小边距
     // 不被主题默认 30/20/40/50 吃掉)
-    let padding = effective_margin(spec, theme);
+    let mut padding = effective_margin(spec, theme);
+    // v6 parts.legend.position：显式左/右/下方图例需要留出对应边带空间。
+    if let Some(position) = spec
+        .parts
+        .as_ref()
+        .and_then(|p| p.legend.as_ref())
+        .and_then(|l| l.position.as_deref())
+    {
+        let mut series_count = spec
+            .encoding
+            .color
+            .as_ref()
+            .and_then(|f| data.get_column(&f.name))
+            .map(|c| {
+                let mut labels: Vec<String> = Vec::new();
+                for v in &c.values {
+                    if let Some(text) = v.as_text() {
+                        if !labels.iter().any(|l| l == text) {
+                            labels.push(text.to_string());
+                        }
+                    }
+                }
+                labels.len()
+            })
+            .unwrap_or(1)
+            + spec.layers.len();
+        if spec.encoding.color.is_some() && spec.layers.is_empty() {
+            series_count += spec.hidden_series.len();
+        }
+        if spec.legend_visible(series_count) {
+            let max_rows = spec
+                .parts
+                .as_ref()
+                .and_then(|p| p.legend.as_ref())
+                .and_then(|l| l.max_rows)
+                .unwrap_or(1)
+                .clamp(1, 6);
+            let extra = (max_rows.saturating_sub(1) as f64) * 18.0;
+            match position {
+                "left" => padding.left = padding.left.max(112.0),
+                "right" => padding.right = padding.right.max(112.0),
+                "bottom" => padding.bottom = padding.bottom.max(76.0) + extra,
+                _ => padding.top += extra,
+            }
+        }
+    }
+    // 复合层右轴：右轴刻度/标题需要右侧留白（图例右置已留更大值时保持）
+    if spec.layers.iter().any(|l| l.is_right_axis()) {
+        let has_title = spec.layers.iter().any(|l| {
+            l.is_right_axis()
+                && l.axis
+                    .as_ref()
+                    .and_then(|a| a.title.as_deref())
+                    .is_some_and(|t| !t.is_empty())
+        });
+        padding.right = padding.right.max(if has_title { 76.0 } else { 56.0 });
+    }
+    // dataZoom 滑块条带留白（底部 x / 右侧 y；滑块贴图表底/右缘绘制）
+    let dz_x = spec
+        .data_zoom
+        .iter()
+        .find(|d| d.show && d.axis == crate::spec::DataZoomAxis::X)
+        .map(|d| d.effective_size() + 16.0);
+    let dz_y = spec
+        .data_zoom
+        .iter()
+        .find(|d| d.show && d.axis == crate::spec::DataZoomAxis::Y)
+        .map(|d| d.effective_size() + 16.0);
+    if let Some(extra) = dz_x {
+        padding.bottom += extra;
+    }
+    if let Some(extra) = dz_y {
+        padding.right += extra;
+    }
 
     // 计算绘图区域
     let plot_area = PlotArea {
@@ -386,6 +499,7 @@ pub fn compute_layout<T: crate::theme::Theme>(
             theme,
             false,
             None,
+            x_style,
         )
     });
 
@@ -407,19 +521,36 @@ pub fn compute_layout<T: crate::theme::Theme>(
     } else {
         None
     };
-    let y_axis = spec.encoding.y.as_ref().and_then(|y_field| {
-        compute_axis_layout::<T>(
-            spec,
-            y_field,
-            data,
-            &plot_area,
-            y_orientation,
-            false,
-            theme,
-            y_include_zero,
-            y_domain_style,
-        )
-    });
+    let y_axis = spec
+        .encoding
+        .y
+        .as_ref()
+        .and_then(|y_field| {
+            compute_axis_layout::<T>(
+                spec,
+                y_field,
+                data,
+                &plot_area,
+                y_orientation,
+                false,
+                theme,
+                y_include_zero,
+                y_domain_style,
+                y_style,
+            )
+        })
+        .or_else(|| {
+            let has_y_column = spec
+                .encoding
+                .y
+                .as_ref()
+                .is_some_and(|f| !f.name.is_empty() && data.get_column(&f.name).is_some());
+            if spec.mark == Mark::Candlestick && !has_y_column {
+                compute_candlestick_y_axis(spec, data, &plot_area, y_style, y_orientation)
+            } else {
+                None
+            }
+        });
 
     // show / format 后处理（刻度几何不变，仅轴件可见性与标签文案）
     let x_axis = x_axis.map(|mut ax| {
@@ -452,10 +583,71 @@ fn axis_pixel_position(orientation: Orientation, plot_area: &PlotArea) -> f64 {
     }
 }
 
+/// K 线无 encoding.y（OHLC 语义）时由四通道高低点生成价格 Y 轴刻度。
+fn compute_candlestick_y_axis(
+    spec: &ChartSpec,
+    data: &deneb_core::DataTable,
+    plot_area: &PlotArea,
+    style: Option<&crate::spec::AxisStyle>,
+    orientation: Orientation,
+) -> Option<AxisLayout> {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for field in [
+        spec.encoding.open.as_ref(),
+        spec.encoding.high.as_ref(),
+        spec.encoding.low.as_ref(),
+        spec.encoding.close.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(col) = data.get_column(&field.name) {
+            for v in &col.values {
+                if let Some(n) = v.as_numeric().filter(|n| n.is_finite()) {
+                    lo = lo.min(n);
+                    hi = hi.max(n);
+                }
+            }
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    let (mut min, mut max) = (lo, hi);
+    if let Some((omin, omax)) = spec.y_domain_override {
+        min = omin;
+        max = omax;
+    } else {
+        max = apply_y_domain_policy(style, max);
+    }
+    if !(max > min) {
+        max = min + 1.0;
+    }
+    let max_ticks = if let Some(count) = style.and_then(|s| s.tick_count) {
+        (count as usize).clamp(2, 20)
+    } else {
+        (plot_area.height / 30.0) as usize
+    };
+    let max_ticks = max_ticks.clamp(2, 20);
+    let (mut ticks, labels) = TickCalculator::calculate_linear_ticks(min, max, max_ticks);
+    ticks.retain(|&t| t <= max + max.abs() * 1e-9);
+    let scale = LinearScale::new(min, max, plot_area.y + plot_area.height, plot_area.y);
+    let positions: Vec<f64> = ticks.iter().map(|&t| scale.map(t)).collect();
+    Some(AxisLayout::new(
+        orientation,
+        axis_pixel_position(orientation, plot_area),
+        positions,
+        ticks,
+        labels,
+    ))
+}
+
 /// 计算轴布局
 ///
 /// `domain_style`：值域策略来源（v5 nice-domain 面——仅 y 轴传轴样式，
 /// x 传 None 保持精确数据域）。策略消费 [`apply_y_domain_policy`] 单源。
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn compute_axis_layout<T: crate::theme::Theme>(
     spec: &ChartSpec,
@@ -467,6 +659,7 @@ fn compute_axis_layout<T: crate::theme::Theme>(
     _theme: &T,
     include_zero: bool,
     domain_style: Option<&crate::spec::AxisStyle>,
+    visual_style: Option<&crate::spec::AxisStyle>,
 ) -> Option<AxisLayout> {
     // 从数据中获取列
     let column = data.get_column(&field.name)?;
@@ -479,19 +672,27 @@ fn compute_axis_layout<T: crate::theme::Theme>(
     let (tick_positions, tick_values, tick_labels) = match field.data_type {
         deneb_core::DataType::Quantitative => {
             if let Some((min, max)) = get_numeric_range(column) {
-                // Bar chart Y 轴必须包含 0，避免误导性截断
-                let mut min = if include_zero { min.min(0.0) } else { min };
-                let mut max = if include_zero { max.max(0.0) } else { max };
-                // v5 nice-domain 面：域上界策略（显式 max / nice 档位）
-                max = apply_y_domain_policy(domain_style, max);
-                // bar + color 缺省堆叠：刻度域消费类目累加和（与 chart
-                // scale 同一单源 bar_stack_domain_range,禁只改一侧）
-                if let Some((stacked_min, stacked_max)) =
-                    bar_stack_domain_range(spec, data, field, is_horizontal)
-                {
-                    min = min.min(stacked_min);
-                    max = apply_y_domain_policy(domain_style, stacked_max);
-                }
+                // 共享域覆盖（复合层编排）：刻度域与各层 scale 同源
+                let (mut min, mut max) = if let Some((omin, omax)) = spec.y_domain_override {
+                    (omin, omax)
+                } else {
+                    // Bar chart Y 轴必须包含 0，避免误导性截断
+                    let mut min = if include_zero { min.min(0.0) } else { min };
+                    let mut max = if include_zero { max.max(0.0) } else { max };
+                    // v5 nice-domain 面：域上界策略（显式 max / nice 档位）
+                    max = apply_y_domain_policy(domain_style, max);
+                    // bar + color 缺省堆叠：刻度域消费类目累加和（与 chart
+                    // scale 同一单源 bar_stack_domain_range,禁只改一侧）
+                    if spec.y_domain_override.is_none() {
+                        if let Some((stacked_min, stacked_max)) =
+                            bar_stack_domain_range(spec, data, field, is_horizontal)
+                        {
+                            min = min.min(stacked_min);
+                            max = apply_y_domain_policy(domain_style, stacked_max);
+                        }
+                    }
+                    (min, max)
+                };
                 // v5 axis.values 面（Vega-Lite axis.values）：显式刻度值
                 // 列表取代 nice 刻度梯；值域扩至覆盖声明值（域不裁刻度—
                 // 声明值越出数据域时域随声明扩）
@@ -521,12 +722,14 @@ fn compute_axis_layout<T: crate::theme::Theme>(
                     let positions: Vec<f64> = values.iter().map(|&v| scale.map(v)).collect();
                     (positions, values, labels)
                 } else {
-                    let max_ticks = if is_horizontal {
+                    let max_ticks = if let Some(count) = visual_style.and_then(|s| s.tick_count) {
+                        (count as usize).clamp(2, 20)
+                    } else if is_horizontal {
                         (plot_area.width / 50.0) as usize
                     } else {
                         (plot_area.height / 30.0) as usize
                     };
-                    let max_ticks = max_ticks.clamp(3, 10);
+                    let max_ticks = max_ticks.clamp(2, 20);
                     let (mut ticks, labels) =
                         TickCalculator::calculate_linear_ticks(min, max, max_ticks);
                     // 显式值域上界（axis.max 声明）时刻度钳制在域内——越域刻度
@@ -547,15 +750,80 @@ fn compute_axis_layout<T: crate::theme::Theme>(
                 return None;
             }
         }
+        deneb_core::DataType::Temporal if crate::chart::shared::categorical_x_mark(&spec.mark) => {
+            // 类别型新闻/K 线等日期列：JSON/CSV 会把 ISO 日期解析成 Timestamp，
+            // 但图形以等宽类目带排布；轴刻度必须同用 BandScale + 日期标签，
+            // 否则时间轴刻度与烛台/柱中心错位。
+            let mut seen = std::collections::HashSet::new();
+            let mut entries: Vec<(String, Option<f64>)> = Vec::new();
+            for v in &column.values {
+                let Some(cat) = crate::chart::shared::category_text(v) else {
+                    continue;
+                };
+                if seen.insert(cat.clone()) {
+                    entries.push((cat, v.as_timestamp()));
+                }
+            }
+            if entries.is_empty() {
+                return None;
+            }
+            let categories: Vec<String> = entries.iter().map(|(c, _)| c.clone()).collect();
+            let (range_min, range_max) = if is_horizontal {
+                (plot_area.x, plot_area.x + plot_area.width)
+            } else {
+                (plot_area.y, plot_area.y + plot_area.height)
+            };
+            let scale = BandScale::new(categories.clone(), range_min, range_max, 0.1);
+            let n = categories.len();
+            let max_ticks = if let Some(count) = visual_style.and_then(|s| s.tick_count) {
+                (count as usize).clamp(2, 12)
+            } else if is_horizontal {
+                (plot_area.width / 80.0) as usize
+            } else {
+                (plot_area.height / 40.0) as usize
+            };
+            let max_ticks = max_ticks.clamp(2, 12);
+            let indices: Vec<usize> = if n <= max_ticks {
+                (0..n).collect()
+            } else {
+                (0..max_ticks)
+                    .map(|i| i * (n - 1) / (max_ticks - 1))
+                    .collect()
+            };
+            let positions: Vec<f64> = indices
+                .iter()
+                .map(|&i| scale.band_center(&categories[i]).unwrap_or(0.0))
+                .collect();
+            let pattern = visual_style.and_then(|s| s.time_format.as_deref());
+            let labels: Vec<String> = indices
+                .iter()
+                .map(|&i| match (pattern, entries[i].1) {
+                    (Some(p), Some(ts)) => format_timestamp_pattern(ts, p),
+                    _ => entries[i].0.clone(),
+                })
+                .collect();
+            let tick_values: Vec<f64> = (0..labels.len()).map(|i| i as f64).collect();
+            (positions, tick_values, labels)
+        }
         deneb_core::DataType::Temporal => {
             if let Some((min, max)) = get_numeric_range(column) {
-                let max_ticks = if is_horizontal {
+                let max_ticks = if let Some(count) = visual_style.and_then(|s| s.tick_count) {
+                    (count as usize).clamp(2, 12)
+                } else if is_horizontal {
                     (plot_area.width / 80.0) as usize
                 } else {
                     (plot_area.height / 40.0) as usize
                 };
-                let max_ticks = max_ticks.clamp(3, 8);
-                let (ticks, labels) = TickCalculator::calculate_time_ticks(min, max, max_ticks);
+                let max_ticks = max_ticks.clamp(2, 12);
+                let (mut ticks, mut labels) =
+                    TickCalculator::calculate_time_ticks(min, max, max_ticks);
+                if let Some(pattern) = visual_style.and_then(|s| s.time_format.as_deref()) {
+                    labels = ticks
+                        .iter()
+                        .map(|t| format_timestamp_pattern(*t, pattern))
+                        .collect();
+                    let _ = &mut ticks;
+                }
 
                 // 映射到像素空间
                 let scale = if is_horizontal {
@@ -659,7 +927,68 @@ impl AxisLayout {
                 .map(|label| format.replace("{}", label))
                 .collect();
         }
+        if let Some(unit) = style.unit.as_deref().filter(|u| !u.is_empty()) {
+            self.tick_labels = self
+                .tick_labels
+                .iter()
+                .map(|label| format!("{label}{unit}"))
+                .collect();
+        }
+        if let Some(rotate) = style.label_rotate.filter(|r| r.is_finite()) {
+            self.label_rotate = Some(rotate);
+        }
     }
+}
+
+/// `%Y/%m/%d/%H/%M/%S/%%` 时间格式（UTC；deneb 无 chrono 依赖）
+pub fn format_timestamp_pattern(timestamp: f64, pattern: &str) -> String {
+    let total = timestamp.floor() as i64;
+    let days = total.div_euclid(86_400);
+    let secs = total.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = secs / 3600;
+    let minute = (secs % 3600) / 60;
+    let second = secs % 60;
+    let mut out = String::new();
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.next() {
+                Some('Y') => out.push_str(&format!("{year:04}")),
+                Some('m') => out.push_str(&format!("{month:02}")),
+                Some('d') => out.push_str(&format!("{day:02}")),
+                Some('H') => out.push_str(&format!("{hour:02}")),
+                Some('M') => out.push_str(&format!("{minute:02}")),
+                Some('S') => out.push_str(&format!("{second:02}")),
+                Some('%') => out.push('%'),
+                Some(other) => {
+                    out.push('%');
+                    out.push(other);
+                }
+                None => out.push('%'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// 天数 → (year, month, day)（Howard Hinnant civil_from_days）
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    if m <= 2 {
+        y += 1;
+    }
+    (y, m, d)
 }
 
 /// 获取数值列的范围
@@ -921,11 +1250,15 @@ mod tests {
                 format: None,
                 max: None,
                 nice: None,
-            number_format: None,
-            title: None,
-            band_padding: None,
-            values: None,
-            group_padding: None,
+                number_format: None,
+                title: None,
+                band_padding: None,
+                values: None,
+                group_padding: None,
+                tick_count: None,
+                label_rotate: None,
+                time_format: None,
+                unit: None,
             }),
             grid: None,
         }));
@@ -949,11 +1282,15 @@ mod tests {
                 format: None,
                 max: None,
                 nice: None,
-            number_format: None,
-            title: None,
-            band_padding: None,
-            values: None,
-            group_padding: None,
+                number_format: None,
+                title: None,
+                band_padding: None,
+                values: None,
+                group_padding: None,
+                tick_count: None,
+                label_rotate: None,
+                time_format: None,
+                unit: None,
             }),
             y: None,
             grid: None,
@@ -977,11 +1314,15 @@ mod tests {
                 format: None,
                 max: None,
                 nice: None,
-            number_format: None,
-            title: None,
-            band_padding: None,
-            values: None,
-            group_padding: None,
+                number_format: None,
+                title: None,
+                band_padding: None,
+                values: None,
+                group_padding: None,
+                tick_count: None,
+                label_rotate: None,
+                time_format: None,
+                unit: None,
             }),
             y: None,
             grid: None,
@@ -1006,11 +1347,15 @@ mod tests {
                 format: Some("{} KPA".to_string()),
                 max: None,
                 nice: None,
-            number_format: None,
-            title: None,
-            band_padding: None,
-            values: None,
-            group_padding: None,
+                number_format: None,
+                title: None,
+                band_padding: None,
+                values: None,
+                group_padding: None,
+                tick_count: None,
+                label_rotate: None,
+                time_format: None,
+                unit: None,
             }),
             grid: None,
         }));
@@ -1208,30 +1553,53 @@ mod tests {
         };
         let theme = crate::theme::DefaultTheme;
         let data = deneb_core::DataTable::with_columns(vec![
-            deneb_core::Column::new("x", deneb_core::DataType::Quantitative, vec![
-                deneb_core::FieldValue::Numeric(0.0),
-                deneb_core::FieldValue::Numeric(1.0),
-                deneb_core::FieldValue::Numeric(2.0),
-            ]),
-            deneb_core::Column::new("y", deneb_core::DataType::Quantitative, vec![
-                deneb_core::FieldValue::Numeric(15000.0),
-                deneb_core::FieldValue::Numeric(7500.0),
-                deneb_core::FieldValue::Numeric(500.0),
-            ]),
+            deneb_core::Column::new(
+                "x",
+                deneb_core::DataType::Quantitative,
+                vec![
+                    deneb_core::FieldValue::Numeric(0.0),
+                    deneb_core::FieldValue::Numeric(1.0),
+                    deneb_core::FieldValue::Numeric(2.0),
+                ],
+            ),
+            deneb_core::Column::new(
+                "y",
+                deneb_core::DataType::Quantitative,
+                vec![
+                    deneb_core::FieldValue::Numeric(15000.0),
+                    deneb_core::FieldValue::Numeric(7500.0),
+                    deneb_core::FieldValue::Numeric(500.0),
+                ],
+            ),
         ]);
         // 缺省(仅模板):既有缺省渲染(无千分位)
         let layout = compute_layout(&mk(None), &theme, &data);
-        assert!(layout.y_axis.unwrap().tick_labels.iter().any(|l| l == "$10000"));
+        assert!(layout
+            .y_axis
+            .unwrap()
+            .tick_labels
+            .iter()
+            .any(|l| l == "$10000"));
         // `,,`(千分位)+ 模板:$15,000
         let layout = compute_layout(&mk(Some(",")), &theme, &data);
         let labels = layout.y_axis.unwrap().tick_labels;
         assert!(labels.iter().any(|l| l == "$10,000"), "{labels:?}");
         // `~s`:15k
         let layout = compute_layout(&mk(Some("~s")), &theme, &data);
-        assert!(layout.y_axis.unwrap().tick_labels.iter().any(|l| l == "$10k"));
+        assert!(layout
+            .y_axis
+            .unwrap()
+            .tick_labels
+            .iter()
+            .any(|l| l == "$10k"));
         // 非法说明符:回落既有缺省渲染(不 panic、不空标签)
         let layout = compute_layout(&mk(Some("bogus")), &theme, &data);
-        assert!(layout.y_axis.unwrap().tick_labels.iter().any(|l| l == "$10000"));
+        assert!(layout
+            .y_axis
+            .unwrap()
+            .tick_labels
+            .iter()
+            .any(|l| l == "$10000"));
     }
 
     /// 显式 axis.max 声明时刻度钳制在值域内(越域刻度不再外插出绘图区)。
@@ -1248,14 +1616,22 @@ mod tests {
         }));
         let theme = crate::theme::DefaultTheme;
         let data = deneb_core::DataTable::with_columns(vec![
-            deneb_core::Column::new("x", deneb_core::DataType::Quantitative, vec![
-                deneb_core::FieldValue::Numeric(0.0),
-                deneb_core::FieldValue::Numeric(1.0),
-            ]),
-            deneb_core::Column::new("y", deneb_core::DataType::Quantitative, vec![
-                deneb_core::FieldValue::Numeric(11035.0),
-                deneb_core::FieldValue::Numeric(9288.0),
-            ]),
+            deneb_core::Column::new(
+                "x",
+                deneb_core::DataType::Quantitative,
+                vec![
+                    deneb_core::FieldValue::Numeric(0.0),
+                    deneb_core::FieldValue::Numeric(1.0),
+                ],
+            ),
+            deneb_core::Column::new(
+                "y",
+                deneb_core::DataType::Quantitative,
+                vec![
+                    deneb_core::FieldValue::Numeric(11035.0),
+                    deneb_core::FieldValue::Numeric(9288.0),
+                ],
+            ),
         ]);
         let layout = compute_layout(&spec, &theme, &data);
         let y_axis = layout.y_axis.unwrap();
@@ -1266,7 +1642,10 @@ mod tests {
         );
         // 刻度像素位置全在 plot 内(不高于 plot 顶)
         assert!(
-            y_axis.tick_positions.iter().all(|&p| p >= layout.plot_area.y - 1e-6),
+            y_axis
+                .tick_positions
+                .iter()
+                .all(|&p| p >= layout.plot_area.y - 1e-6),
             "刻度不外插出绘图区顶: {:?}",
             y_axis.tick_positions
         );
@@ -1277,14 +1656,22 @@ mod tests {
     fn test_axis_title_hide_override_and_default() {
         use crate::spec::{AxisConfig, AxisStyle};
         let data = deneb_core::DataTable::with_columns(vec![
-            deneb_core::Column::new("x", deneb_core::DataType::Nominal, vec![
-                deneb_core::FieldValue::Text("A".to_string()),
-                deneb_core::FieldValue::Text("B".to_string()),
-            ]),
-            deneb_core::Column::new("val", deneb_core::DataType::Quantitative, vec![
-                deneb_core::FieldValue::Numeric(10.0),
-                deneb_core::FieldValue::Numeric(20.0),
-            ]),
+            deneb_core::Column::new(
+                "x",
+                deneb_core::DataType::Nominal,
+                vec![
+                    deneb_core::FieldValue::Text("A".to_string()),
+                    deneb_core::FieldValue::Text("B".to_string()),
+                ],
+            ),
+            deneb_core::Column::new(
+                "val",
+                deneb_core::DataType::Quantitative,
+                vec![
+                    deneb_core::FieldValue::Numeric(10.0),
+                    deneb_core::FieldValue::Numeric(20.0),
+                ],
+            ),
         ]);
         let mk = |title: Option<&str>| {
             let mut builder = ChartSpec::builder()
@@ -1330,7 +1717,10 @@ mod tests {
         // 缺省:字段名 "val" 竖排入画
         assert_eq!(title_texts(&mk(None)), vec!["val".to_string()]);
         // 空串:隐藏(禁字段名回落)
-        assert!(title_texts(&mk(Some(""))).is_empty(), "title 空串必须隐藏轴标题");
+        assert!(
+            title_texts(&mk(Some(""))).is_empty(),
+            "title 空串必须隐藏轴标题"
+        );
         // 非空:覆盖
         assert_eq!(title_texts(&mk(Some("Rate"))), vec!["Rate".to_string()]);
     }
@@ -1340,24 +1730,36 @@ mod tests {
     fn test_bar_stack_domain_range_shapes() {
         use crate::spec::{BarMode, Encoding};
         let data = deneb_core::DataTable::with_columns(vec![
-            deneb_core::Column::new("cat", deneb_core::DataType::Nominal, vec![
-                deneb_core::FieldValue::Text("Q1".to_string()),
-                deneb_core::FieldValue::Text("Q1".to_string()),
-                deneb_core::FieldValue::Text("Q2".to_string()),
-                deneb_core::FieldValue::Text("Q2".to_string()),
-            ]),
-            deneb_core::Column::new("val", deneb_core::DataType::Quantitative, vec![
-                deneb_core::FieldValue::Numeric(10.0),
-                deneb_core::FieldValue::Numeric(-4.0),
-                deneb_core::FieldValue::Numeric(20.0),
-                deneb_core::FieldValue::Numeric(25.0),
-            ]),
-            deneb_core::Column::new("s", deneb_core::DataType::Nominal, vec![
-                deneb_core::FieldValue::Text("A".to_string()),
-                deneb_core::FieldValue::Text("B".to_string()),
-                deneb_core::FieldValue::Text("A".to_string()),
-                deneb_core::FieldValue::Text("B".to_string()),
-            ]),
+            deneb_core::Column::new(
+                "cat",
+                deneb_core::DataType::Nominal,
+                vec![
+                    deneb_core::FieldValue::Text("Q1".to_string()),
+                    deneb_core::FieldValue::Text("Q1".to_string()),
+                    deneb_core::FieldValue::Text("Q2".to_string()),
+                    deneb_core::FieldValue::Text("Q2".to_string()),
+                ],
+            ),
+            deneb_core::Column::new(
+                "val",
+                deneb_core::DataType::Quantitative,
+                vec![
+                    deneb_core::FieldValue::Numeric(10.0),
+                    deneb_core::FieldValue::Numeric(-4.0),
+                    deneb_core::FieldValue::Numeric(20.0),
+                    deneb_core::FieldValue::Numeric(25.0),
+                ],
+            ),
+            deneb_core::Column::new(
+                "s",
+                deneb_core::DataType::Nominal,
+                vec![
+                    deneb_core::FieldValue::Text("A".to_string()),
+                    deneb_core::FieldValue::Text("B".to_string()),
+                    deneb_core::FieldValue::Text("A".to_string()),
+                    deneb_core::FieldValue::Text("B".to_string()),
+                ],
+            ),
         ]);
         let mk = |mode: Option<BarMode>| {
             ChartSpec::builder()
@@ -1376,9 +1778,15 @@ mod tests {
         };
         let y = mk(None).encoding.y.clone().unwrap();
         // 堆叠缺省:Q1 正和 10、Q2 正和 45、负和 -4
-        assert_eq!(bar_stack_domain_range(&mk(None), &data, &y, false), Some((-4.0, 45.0)));
+        assert_eq!(
+            bar_stack_domain_range(&mk(None), &data, &y, false),
+            Some((-4.0, 45.0))
+        );
         // 显式 group:非堆叠形态
-        assert_eq!(bar_stack_domain_range(&mk(Some(BarMode::Group)), &data, &y, false), None);
+        assert_eq!(
+            bar_stack_domain_range(&mk(Some(BarMode::Group)), &data, &y, false),
+            None
+        );
         // x 轴(水平)不消费
         let x = mk(None).encoding.x.clone().unwrap();
         assert_eq!(bar_stack_domain_range(&mk(None), &data, &x, true), None);
@@ -1450,7 +1858,11 @@ mod tests {
     #[test]
     fn axis_values_replace_tick_ladder_and_cover_domain() {
         let data = deneb_core::DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, (0..3).map(|i| FieldValue::Numeric(i as f64)).collect()),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                (0..3).map(|i| FieldValue::Numeric(i as f64)).collect(),
+            ),
             Column::new(
                 "y",
                 DataType::Quantitative,
@@ -1494,7 +1906,10 @@ mod tests {
         // 位置单调升（y 轴像素向下递减，但有序性必须保持）且首尾落在
         // 绘图区带内（域覆盖声明值 → 无越域外插）。
         let positions = &y_axis.tick_positions;
-        assert!(positions.windows(2).all(|w| w[0] > w[1]), "y 像素位置单调（向下）");
+        assert!(
+            positions.windows(2).all(|w| w[0] > w[1]),
+            "y 像素位置单调（向下）"
+        );
         let plot = &layout.plot_area;
         for &p in positions {
             assert!(
@@ -1505,5 +1920,142 @@ mod tests {
             );
         }
     }
-}
 
+    #[test]
+    fn test_axis_tick_count_unit_rotation_and_time_format() {
+        let theme = crate::theme::DefaultTheme;
+        let data = axis_test_data();
+        let style = crate::spec::AxisStyle {
+            show: Some(true),
+            tick_count: Some(4),
+            label_rotate: Some(-25.0),
+            unit: Some("k".into()),
+            ..Default::default()
+        };
+        let spec = axis_test_spec(Some(crate::spec::AxisConfig {
+            x: None,
+            y: Some(style),
+            grid: None,
+        }));
+        let layout = compute_layout(&spec, &theme, &data);
+        let y_axis = layout.y_axis.unwrap();
+        assert!(
+            y_axis.tick_labels.len() <= 5,
+            "tickCount=4 bounds y ticks: {:?}",
+            y_axis.tick_labels
+        );
+        assert!(y_axis.tick_labels.iter().all(|l| l.ends_with('k')));
+        assert_eq!(y_axis.label_rotate, Some(-25.0));
+
+        let time_data = deneb_core::DataTable::with_columns(vec![
+            Column::new(
+                "t",
+                DataType::Temporal,
+                vec![
+                    FieldValue::Timestamp(1_767_225_600.0),
+                    FieldValue::Timestamp(1_768_000_000.0),
+                    FieldValue::Timestamp(1_768_780_800.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(3.0),
+                    FieldValue::Numeric(2.0),
+                ],
+            ),
+        ]);
+        let time_style = crate::spec::AxisStyle {
+            show: Some(true),
+            tick_count: Some(4),
+            time_format: Some("%Y-%m-%d".into()),
+            ..Default::default()
+        };
+        let time_spec = ChartSpec::builder()
+            .mark(Mark::Line)
+            .encoding(
+                crate::spec::Encoding::new()
+                    .x(crate::spec::Field::temporal("t"))
+                    .y(crate::spec::Field::quantitative("y")),
+            )
+            .width(500.0)
+            .height(300.0)
+            .axis_config(crate::spec::AxisConfig {
+                x: Some(time_style),
+                y: None,
+                grid: None,
+            })
+            .build()
+            .unwrap();
+        let time_layout = compute_layout(&time_spec, &theme, &time_data);
+        let x_axis = time_layout.x_axis.unwrap();
+        assert!(
+            x_axis.tick_labels.len() <= 5,
+            "tickCount=4 bounds temporal ticks: {:?}",
+            x_axis.tick_labels
+        );
+        assert!(
+            x_axis
+                .tick_labels
+                .iter()
+                .all(|l| l.len() == 10 && l.as_bytes()[4] == b'-' && l.as_bytes()[7] == b'-'),
+            "timeFormat renders YYYY-MM-DD: {:?}",
+            x_axis.tick_labels
+        );
+    }
+
+    #[test]
+    fn test_legend_max_rows_reserves_padding_for_bottom_legend() {
+        let theme = crate::theme::DefaultTheme;
+        let data = deneb_core::DataTable::with_columns(vec![
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(0.0), FieldValue::Numeric(1.0)],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(10.0), FieldValue::Numeric(20.0)],
+            ),
+            Column::new(
+                "s",
+                DataType::Nominal,
+                vec![FieldValue::Text("A".into()), FieldValue::Text("B".into())],
+            ),
+        ]);
+        let build = |max_rows: u32| {
+            let mut spec = ChartSpec::builder()
+                .mark(Mark::Line)
+                .encoding(
+                    crate::spec::Encoding::new()
+                        .x(crate::spec::Field::quantitative("x"))
+                        .y(crate::spec::Field::quantitative("y"))
+                        .color(crate::spec::Field::nominal("s")),
+                )
+                .width(400.0)
+                .height(300.0)
+                .build()
+                .unwrap();
+            spec.parts = Some(crate::spec::PartsConfig {
+                legend: Some(crate::spec::LegendPartConfig {
+                    show: Some(true),
+                    position: Some("bottom".into()),
+                    max_rows: Some(max_rows),
+                    click_toggle: Some(true),
+                }),
+                ..Default::default()
+            });
+            compute_layout(&spec, &theme, &data)
+        };
+        let one = build(1);
+        let three = build(3);
+        let delta = one.plot_area.height - three.plot_area.height;
+        assert!(
+            (delta - 36.0).abs() < 1e-6,
+            "two extra legend rows reserve 36px: delta={delta}"
+        );
+    }
+}

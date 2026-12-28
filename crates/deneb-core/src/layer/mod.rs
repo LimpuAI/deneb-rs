@@ -150,9 +150,7 @@ impl RenderLayers {
 
     /// 创建空的渲染层集合
     pub fn empty() -> Self {
-        Self {
-            layers: Vec::new(),
-        }
+        Self { layers: Vec::new() }
     }
 
     /// 获取所有层
@@ -306,7 +304,7 @@ mod tests {
             corner_radius: None,
             corner_radii: None,
             id: None,
-}]);
+        }]);
 
         layer.update_commands(commands);
         assert!(layer.dirty);
@@ -359,7 +357,7 @@ mod tests {
             fill: None,
             stroke: None,
             id: None,
-}]);
+        }]);
 
         layers.update_layer(LayerKind::Data, commands);
 
@@ -421,7 +419,7 @@ mod tests {
             corner_radius: None,
             corner_radii: None,
             id: None,
-}]);
+        }]);
 
         layers.update_layer(LayerKind::Data, commands);
         layers.mark_all_clean();

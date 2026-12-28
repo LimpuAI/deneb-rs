@@ -1,5 +1,5 @@
-/// echodawn:canvas 共享绘制词汇表 v2.1(canvas-drawing-plugins spec T16,
-/// design D9:字段增量 —— 词汇表封闭纪律不破,新增字段 ≠ 开放词汇表)。
+/// echodawn:canvas 共享绘制词汇表 v2.1。
+/// 字段增量——词汇表封闭纪律不破,新增字段 ≠ 开放词汇表。
 ///
 /// v2.1 变更(相对 2.0.0,单版本就地升位,不做兼容层):
 /// - `layer-opts`:层不透明度 / 混合模式 / 层裁剪(host: opacity/clip 经

@@ -20,15 +20,23 @@ pub fn parse_arrow_ipc(bytes: &[u8]) -> Result<DataTable, CoreError> {
     use arrow::ipc::reader::StreamReader;
 
     // 创建 StreamReader
-    let mut reader = StreamReader::try_new(std::io::Cursor::new(bytes), None)
-        .map_err(|e| CoreError::parse_error(format!("Failed to create Arrow IPC reader: {}", e), DataFormat::Arrow))?;
+    let mut reader = StreamReader::try_new(std::io::Cursor::new(bytes), None).map_err(|e| {
+        CoreError::parse_error(
+            format!("Failed to create Arrow IPC reader: {}", e),
+            DataFormat::Arrow,
+        )
+    })?;
 
     // 检查是否有数据
     let empty = reader.next().is_none();
 
     // 重新创建 reader
-    let mut reader = StreamReader::try_new(std::io::Cursor::new(bytes), None)
-        .map_err(|e| CoreError::parse_error(format!("Failed to create Arrow IPC reader: {}", e), DataFormat::Arrow))?;
+    let mut reader = StreamReader::try_new(std::io::Cursor::new(bytes), None).map_err(|e| {
+        CoreError::parse_error(
+            format!("Failed to create Arrow IPC reader: {}", e),
+            DataFormat::Arrow,
+        )
+    })?;
 
     if empty {
         return Err(CoreError::empty_data());
@@ -38,8 +46,12 @@ pub fn parse_arrow_ipc(bytes: &[u8]) -> Result<DataTable, CoreError> {
 
     // 遍历所有 RecordBatch
     while let Some(batch_result) = reader.next() {
-        let batch = batch_result
-            .map_err(|e| CoreError::parse_error(format!("Failed to read RecordBatch: {}", e), DataFormat::Arrow))?;
+        let batch = batch_result.map_err(|e| {
+            CoreError::parse_error(
+                format!("Failed to read RecordBatch: {}", e),
+                DataFormat::Arrow,
+            )
+        })?;
 
         let schema = batch.schema();
 
@@ -154,7 +166,10 @@ pub(crate) fn arrow_array_to_values(array: &dyn arrow::array::Array) -> Vec<Fiel
 
             // 时间戳类型
             ArrowDataType::Timestamp(_, _) => {
-                let array = array.as_any().downcast_ref::<TimestampMillisecondArray>().unwrap();
+                let array = array
+                    .as_any()
+                    .downcast_ref::<TimestampMillisecondArray>()
+                    .unwrap();
                 // 转换为 unix epoch seconds
                 FieldValue::Timestamp(array.value(i) as f64 / 1000.0)
             }
@@ -178,14 +193,10 @@ pub(crate) fn arrow_array_to_values(array: &dyn arrow::array::Array) -> Vec<Fiel
             }
 
             // Null 类型
-            ArrowDataType::Null => {
-                FieldValue::Null
-            }
+            ArrowDataType::Null => FieldValue::Null,
 
             // 其他类型转为文本
-            _ => {
-                FieldValue::Text(format!("{:?}", array))
-            }
+            _ => FieldValue::Text(format!("{:?}", array)),
         };
 
         values.push(value);
@@ -203,23 +214,32 @@ pub(crate) fn arrow_type_to_data_type(dt: &arrow::datatypes::DataType) -> DataTy
 
     match dt {
         // 整数和浮点类型 -> Quantitative
-        ArrowDataType::Int8 | ArrowDataType::Int16 | ArrowDataType::Int32 | ArrowDataType::Int64 |
-        ArrowDataType::UInt8 | ArrowDataType::UInt16 | ArrowDataType::UInt32 | ArrowDataType::UInt64 |
-        ArrowDataType::Float16 | ArrowDataType::Float32 | ArrowDataType::Float64 => {
-            DataType::Quantitative
-        }
+        ArrowDataType::Int8
+        | ArrowDataType::Int16
+        | ArrowDataType::Int32
+        | ArrowDataType::Int64
+        | ArrowDataType::UInt8
+        | ArrowDataType::UInt16
+        | ArrowDataType::UInt32
+        | ArrowDataType::UInt64
+        | ArrowDataType::Float16
+        | ArrowDataType::Float32
+        | ArrowDataType::Float64 => DataType::Quantitative,
 
         // 字符串类型 -> Nominal
-        ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Binary | ArrowDataType::LargeBinary => {
-            DataType::Nominal
-        }
+        ArrowDataType::Utf8
+        | ArrowDataType::LargeUtf8
+        | ArrowDataType::Binary
+        | ArrowDataType::LargeBinary => DataType::Nominal,
 
         // 时间戳和日期类型 -> Temporal
-        ArrowDataType::Timestamp(_, _) | ArrowDataType::Date32 | ArrowDataType::Date64 |
-        ArrowDataType::Time32(_) | ArrowDataType::Time64(_) | ArrowDataType::Duration(_) |
-        ArrowDataType::Interval(_) => {
-            DataType::Temporal
-        }
+        ArrowDataType::Timestamp(_, _)
+        | ArrowDataType::Date32
+        | ArrowDataType::Date64
+        | ArrowDataType::Time32(_)
+        | ArrowDataType::Time64(_)
+        | ArrowDataType::Duration(_)
+        | ArrowDataType::Interval(_) => DataType::Temporal,
 
         // 布尔类型 -> Nominal
         ArrowDataType::Boolean => DataType::Nominal,
@@ -228,10 +248,10 @@ pub(crate) fn arrow_type_to_data_type(dt: &arrow::datatypes::DataType) -> DataTy
         ArrowDataType::Null => DataType::Nominal,
 
         // List 和 Struct 类型 -> Nominal
-        ArrowDataType::List(_) | ArrowDataType::LargeList(_) | ArrowDataType::FixedSizeList(_, _) |
-        ArrowDataType::Struct(_) => {
-            DataType::Nominal
-        }
+        ArrowDataType::List(_)
+        | ArrowDataType::LargeList(_)
+        | ArrowDataType::FixedSizeList(_, _)
+        | ArrowDataType::Struct(_) => DataType::Nominal,
 
         // Dictionary 类型 -> Nominal
         ArrowDataType::Dictionary(_, _) => DataType::Nominal,
@@ -245,8 +265,8 @@ pub(crate) fn arrow_type_to_data_type(dt: &arrow::datatypes::DataType) -> DataTy
 mod tests {
     use super::*;
     use crate::data::{DataType, FieldValue};
-    use arrow::array::{Int32Array, StringArray, Float64Array};
-    use arrow::datatypes::{Schema, Field, DataType as ArrowDataType};
+    use arrow::array::{Float64Array, Int32Array, StringArray};
+    use arrow::datatypes::{DataType as ArrowDataType, Field, Schema};
     use arrow::ipc::writer::StreamWriter;
     use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
@@ -264,11 +284,11 @@ mod tests {
         let y = Float64Array::from(vec![10.0, 20.0, 30.0, 40.0, 50.0]);
         let category = StringArray::from(vec!["A", "B", "A", "B", "A"]);
 
-        let batch = RecordBatch::try_new(Arc::new(schema), vec![
-            Arc::new(x),
-            Arc::new(y),
-            Arc::new(category),
-        ]).unwrap();
+        let batch = RecordBatch::try_new(
+            Arc::new(schema),
+            vec![Arc::new(x), Arc::new(y), Arc::new(category)],
+        )
+        .unwrap();
 
         // 写入 IPC 格式
         let mut buffer = Vec::new();
@@ -297,21 +317,20 @@ mod tests {
 
         let category_col = table.get_column("category").unwrap();
         assert_eq!(category_col.data_type, DataType::Nominal);
-        assert_eq!(category_col.get(0), Some(&FieldValue::Text("A".to_string())));
+        assert_eq!(
+            category_col.get(0),
+            Some(&FieldValue::Text("A".to_string()))
+        );
     }
 
     #[test]
     fn test_parse_null_values() {
         // 创建包含 null 值的测试数据
-        let schema = Schema::new(vec![
-            Field::new("value", ArrowDataType::Int32, true),
-        ]);
+        let schema = Schema::new(vec![Field::new("value", ArrowDataType::Int32, true)]);
 
         let value = Int32Array::from(vec![Some(1), None, Some(3), None, Some(5)]);
 
-        let batch = RecordBatch::try_new(Arc::new(schema), vec![
-            Arc::new(value),
-        ]).unwrap();
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(value)]).unwrap();
 
         // 写入 IPC 格式
         let mut buffer = Vec::new();
@@ -334,15 +353,11 @@ mod tests {
     #[test]
     fn test_parse_empty_data() {
         // 创建空数据
-        let schema = Schema::new(vec![
-            Field::new("x", ArrowDataType::Int32, false),
-        ]);
+        let schema = Schema::new(vec![Field::new("x", ArrowDataType::Int32, false)]);
 
         let x = Int32Array::from(Vec::<i32>::new());
 
-        let batch = RecordBatch::try_new(Arc::new(schema), vec![
-            Arc::new(x),
-        ]).unwrap();
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(x)]).unwrap();
 
         // 写入 IPC 格式
         let mut buffer = Vec::new();
@@ -388,7 +403,10 @@ mod tests {
 
         // 测试时间类型
         assert_eq!(
-            arrow_type_to_data_type(&ArrowDataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None)),
+            arrow_type_to_data_type(&ArrowDataType::Timestamp(
+                arrow::datatypes::TimeUnit::Millisecond,
+                None
+            )),
             DataType::Temporal
         );
         assert_eq!(
@@ -408,18 +426,18 @@ mod tests {
         use arrow::datatypes::TimeUnit;
 
         // 创建时间戳数据
-        let schema = Schema::new(vec![
-            Field::new("timestamp", ArrowDataType::Timestamp(TimeUnit::Millisecond, None), false),
-        ]);
+        let schema = Schema::new(vec![Field::new(
+            "timestamp",
+            ArrowDataType::Timestamp(TimeUnit::Millisecond, None),
+            false,
+        )]);
 
         let timestamp = arrow::array::TimestampMillisecondArray::from(vec![
-            1_000_000_000,  // 1970-01-01 00:16:40
-            1_500_000_000,  // 1970-01-18 11:40:00
+            1_000_000_000, // 1970-01-01 00:16:40
+            1_500_000_000, // 1970-01-18 11:40:00
         ]);
 
-        let batch = RecordBatch::try_new(Arc::new(schema), vec![
-            Arc::new(timestamp),
-        ]).unwrap();
+        let batch = RecordBatch::try_new(Arc::new(schema), vec![Arc::new(timestamp)]).unwrap();
 
         // 写入 IPC 格式
         let mut buffer = Vec::new();

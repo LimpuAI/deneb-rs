@@ -3,11 +3,11 @@
 //! 将 ChartSpec 和 DataTable 渲染为饼图的 Canvas 指令。
 //! 使用极坐标系，通过 DrawCmd::Arc 绘制扇形。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::PlotArea;
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
 use deneb_core::*;
 
 /// PieChart 渲染器
@@ -44,21 +44,22 @@ impl PieChart {
         let mut hit_regions = Vec::new();
 
         // 背景层
-        layers.update_layer(LayerKind::Background, super::shared::render_background(spec, theme));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background(spec, theme),
+        );
 
         // 数据层（扇形 + 标签）
-        let (data_commands, slice_regions) = Self::render_slices(
-            theme,
-            &slices,
-            &plot_area,
-            data,
-        );
+        let (data_commands, slice_regions) = Self::render_slices(theme, &slices, &plot_area, data);
         layers.update_layer(LayerKind::Data, data_commands);
         hit_regions.extend(slice_regions);
 
         // 标题层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -112,10 +113,16 @@ impl PieChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background(spec, theme));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background(spec, theme),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -125,19 +132,22 @@ impl PieChart {
     }
 
     /// 构建切片数据
-    fn build_slices(
-        spec: &ChartSpec,
-        data: &DataTable,
-    ) -> Result<Vec<SliceData>, ComponentError> {
+    fn build_slices(spec: &ChartSpec, data: &DataTable) -> Result<Vec<SliceData>, ComponentError> {
         let row_count = data.row_count();
 
         // 获取标签列（使用 color 编码或 x 编码）
-        let label_column = spec.encoding.color.as_ref()
+        let label_column = spec
+            .encoding
+            .color
+            .as_ref()
             .or(spec.encoding.x.as_ref())
             .and_then(|field| data.get_column(&field.name));
 
         // 获取数值列（theta 或 y）
-        let value_column = spec.encoding.theta.as_ref()
+        let value_column = spec
+            .encoding
+            .theta
+            .as_ref()
             .or(spec.encoding.y.as_ref())
             .and_then(|field| data.get_column(&field.name));
 
@@ -227,7 +237,7 @@ impl PieChart {
                 fill: Some(FillStyle::Color(color)),
                 stroke: Some(StrokeStyle::Color(theme.background_color().to_string())),
                 id: Some(slice.row_idx as u32),
-});
+            });
 
             // 计算标签位置（扇形中点角度方向）
             let mid_angle = current_angle + slice_angle / 2.0;
@@ -286,8 +296,6 @@ impl PieChart {
         }
         row_data
     }
-
-
 }
 
 /// 切片数据
@@ -351,6 +359,7 @@ mod tests {
             live: false,
             interpolate: None,
             bar_mode: None,
+            ..Default::default()
         }
     }
 
@@ -423,10 +432,7 @@ mod tests {
             Column::new(
                 "value",
                 DataType::Quantitative,
-                vec![
-                    FieldValue::Numeric(0.0),
-                    FieldValue::Numeric(0.0),
-                ],
+                vec![FieldValue::Numeric(0.0), FieldValue::Numeric(0.0)],
             ),
         ]);
 
@@ -460,6 +466,7 @@ mod tests {
             live: false,
             interpolate: None,
             bar_mode: None,
+            ..Default::default()
         };
 
         let theme = DefaultTheme;

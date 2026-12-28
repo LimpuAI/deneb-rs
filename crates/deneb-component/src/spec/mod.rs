@@ -39,6 +39,14 @@ pub enum Mark {
     Chord,
     /// 等高线图
     Contour,
+    /// 矩形树图（两层 squarified）
+    Treemap,
+    /// 日历热力图
+    Calendar,
+    /// 平行坐标
+    Parallel,
+    /// 网络图（force / circular）
+    Network,
 }
 
 impl fmt::Display for Mark {
@@ -59,6 +67,10 @@ impl fmt::Display for Mark {
             Mark::Sankey => write!(f, "sankey"),
             Mark::Chord => write!(f, "chord"),
             Mark::Contour => write!(f, "contour"),
+            Mark::Treemap => write!(f, "treemap"),
+            Mark::Calendar => write!(f, "calendar"),
+            Mark::Parallel => write!(f, "parallel"),
+            Mark::Network => write!(f, "network"),
         }
     }
 }
@@ -94,7 +106,7 @@ impl fmt::Display for Aggregate {
 }
 
 /// 字段编码定义
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     /// 字段名
     pub name: String,
@@ -161,7 +173,7 @@ impl Field {
 }
 
 /// 编码通道
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Encoding {
     /// X 通道
     pub x: Option<Field>,
@@ -253,7 +265,7 @@ impl Encoding {
 }
 
 /// 图表规格
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChartSpec {
     /// Mark 类型
     pub mark: Mark,
@@ -288,6 +300,554 @@ pub struct ChartSpec {
     /// bar + color 多系列带内布局（v5；None = Stack——Vega-Lite bar+color
     /// 缺省堆叠，单系列类目占满整带；Some(Group) = 显式分组）
     pub bar_mode: Option<BarMode>,
+    /// 稳定 datum 身份字段（None = 行索引）
+    pub key_field: Option<String>,
+    /// parallel 维度字段列表
+    pub dimensions: Vec<String>,
+    /// network 布局（"force" | "circular"；None = force）
+    pub network_layout: Option<String>,
+    /// 语义 parts 配置（None = 旧行为）
+    pub parts: Option<PartsConfig>,
+    /// 更新/换图过渡配置（None = 旧行为）
+    pub transition: Option<TransitionConfig>,
+    /// tooltip 配置（None = 默认 item model）
+    pub tooltip: Option<TooltipConfig>,
+    /// zoom 配置（None = 关闭）
+    pub zoom: Option<ZoomConfig>,
+    /// 预设名（解析在 wit 层，本层保存用于诊断/测试）
+    pub preset: Option<String>,
+    /// 叠加图层（主 mark 之上按声明顺序绘制；空 = 单层图）
+    pub layers: Vec<OverlayLayer>,
+    /// 共享 y 值域覆盖（复合层编排用；Some = 图表 scale 与布局刻度共用该域）
+    pub y_domain_override: Option<(f64, f64)>,
+    /// 富注解（水位线 / 对齐线 / 区间带 / 点标注等）
+    pub annotations: Vec<Annotation>,
+    /// 量化色阶配置（热力图/数值着色）
+    pub color_scale: Option<ColorScaleConfig>,
+    /// 全局标签规则（valueLabels 的声明式筛选/定位）
+    pub label_rules: Vec<LabelRule>,
+    /// 条件样式规则（按值/谓词覆盖颜色/透明度）
+    pub conditions: Vec<ConditionRule>,
+    /// 聚合特殊点标记（max/min/avg/... 或指定值）
+    pub mark_points: Vec<MarkPoint>,
+    /// 聚合特殊线标记（max/min/avg/... 或指定值）
+    pub mark_lines: Vec<MarkLine>,
+    /// dataZoom 滑块配置（x/y 轴）
+    pub data_zoom: Vec<DataZoomConfig>,
+    /// 外部预置视口（归一化 0..1）
+    pub viewport: Option<SpecViewport>,
+    /// 外部预置 hover 行索引
+    pub hovered: Option<usize>,
+    /// 外部预置选中行索引集合
+    pub selected: Vec<usize>,
+    /// 外部预置隐藏系列
+    pub hidden_series: Vec<String>,
+    /// 外部聚焦系列（过滤为单系列视图）
+    pub focused_series: Option<String>,
+}
+
+impl ChartSpec {
+    /// 清空外部交互状态字段后的结构副本（用于结构等价比较）
+    pub fn without_external_state(&self) -> Self {
+        let mut out = self.clone();
+        out.viewport = None;
+        out.hovered = None;
+        out.selected.clear();
+        out.hidden_series.clear();
+        out.focused_series = None;
+        out
+    }
+
+    /// 忽略外部交互状态后的结构等价：仅状态变化不应重播入场/过渡
+    pub fn structural_eq(&self, other: &Self) -> bool {
+        self.without_external_state() == other.without_external_state()
+    }
+}
+
+/// 叠加图层（bar+line / line+area 等组合图）
+///
+/// 每层与主图共用 x 轴与绘图区；`axis.position` 为 right 时使用独立右轴
+/// 值域，其余共享主 y 轴值域（左轴）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayLayer {
+    /// 图层标识（图例与诊断键）
+    pub key: String,
+    /// 图层 mark（bar / line / area / scatter）
+    pub mark: Mark,
+    /// 图层 y 字段（None = 主图 y 字段）
+    pub y_field: Option<String>,
+    /// 图层 color 分组字段（None = 无分组）
+    pub color_field: Option<String>,
+    /// 图层 per-series 样式覆盖（空 = 无覆盖）
+    pub series_style: Vec<SeriesStyle>,
+    /// 图层 y 轴样式（position=right = 右轴独立值域）
+    pub axis: Option<AxisStyle>,
+    /// 图层数值标注（None = 不标注）
+    pub value_labels: Option<ValueLabelsConfig>,
+    /// 图层路径插值（None = 继承主图）
+    pub interpolate: Option<Interpolate>,
+    /// 图例/tooltip 显示名（None = key）
+    pub tooltip_label: Option<String>,
+    /// 区间带上界/误差棒上界字段（band / errorbar 图层消费）
+    pub y_field_to: Option<String>,
+    /// 图层类型：区间带（RangeBand）
+    pub band: bool,
+    /// 图层类型：误差棒（ErrorBar）
+    pub error_bar: bool,
+    /// 图层标签规则
+    pub label_rules: Vec<LabelRule>,
+}
+
+impl OverlayLayer {
+    /// 该层是否使用独立右轴
+    pub fn is_right_axis(&self) -> bool {
+        matches!(
+            self.axis.as_ref().and_then(|a| a.position),
+            Some(AxisPosition::Right)
+        )
+    }
+
+    /// 图例/tooltip 显示名
+    pub fn display_name(&self) -> &str {
+        self.tooltip_label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.key)
+    }
+}
+
+/// 富注解项（水位线 / 对齐线 / 区间带 / 点标注 / 文本标注）
+#[derive(Clone, Debug, PartialEq)]
+pub struct Annotation {
+    /// 类型：line | band | point | label | callout
+    pub kind: String,
+    /// line/band 所属轴：x | y
+    pub axis: Option<String>,
+    /// line 取值或 band 区间起点
+    pub value: Option<f64>,
+    /// band 区间终点
+    pub value_to: Option<f64>,
+    /// point/label 的 x 数值坐标
+    pub x: Option<f64>,
+    /// point/label 的 y 数值坐标
+    pub y: Option<f64>,
+    /// x 轴类目名（nominal x 对齐线/点标注）
+    pub category: Option<String>,
+    /// 标签/气泡文本
+    pub text: Option<String>,
+    /// 覆盖颜色（CSS 色串，宿主已解析 token）
+    pub color: Option<String>,
+    /// band 填充不透明度（0-1，缺省 0.12）
+    pub fill_opacity: Option<f64>,
+    /// 线宽覆盖
+    pub stroke_width: Option<f64>,
+    /// 虚线节律
+    pub dash: Option<Vec<f64>>,
+    /// 标签位置：start | center | end | top | right | bottom | left
+    pub position: Option<String>,
+    /// 稳定注解 id（事件回调/诊断键）
+    pub id: Option<String>,
+}
+
+impl Annotation {
+    /// 稳定标识（缺省由 kind + 文本/值合成）
+    pub fn stable_id(&self) -> String {
+        if let Some(id) = self.id.as_deref().filter(|s| !s.is_empty()) {
+            return id.to_string();
+        }
+        match self.kind.as_str() {
+            "line" | "band" => format!(
+                "{}-{}-{}",
+                self.kind,
+                self.axis.as_deref().unwrap_or("y"),
+                self.value
+                    .map(|v| format!("{v}"))
+                    .unwrap_or_else(|| self.category.clone().unwrap_or_default())
+            ),
+            _ => format!(
+                "{}-{}-{}",
+                self.kind,
+                self.category.clone().unwrap_or_default(),
+                self.text
+                    .clone()
+                    .unwrap_or_else(|| self.value.map(|v| format!("{v}")).unwrap_or_default())
+            ),
+        }
+    }
+}
+
+/// 量化色阶配置
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorScaleConfig {
+    /// continuous | quantize | quantile | threshold
+    pub kind: String,
+    /// 显式值域下界
+    pub domain_min: Option<f64>,
+    /// 显式值域上界
+    pub domain_max: Option<f64>,
+    /// quantize 分段数
+    pub steps: Option<u32>,
+    /// threshold 分界值列表
+    pub thresholds: Vec<f64>,
+    /// 显式颜色停靠点（低→高）；空 = 主题派生
+    pub colors: Vec<String>,
+    /// 缺失值颜色
+    pub missing_color: Option<String>,
+}
+
+/// 标签规则（valueLabels 的声明式筛选/定位）
+#[derive(Clone, Debug, PartialEq)]
+pub struct LabelRule {
+    /// all | first | last | min | max | top | series | condition
+    pub mode: String,
+    /// top 模式的数量
+    pub count: Option<u32>,
+    /// series 模式的系列键 / condition 模式字段名
+    pub field: Option<String>,
+    /// above | below | left | right | inside | auto
+    pub position: Option<String>,
+    /// 单规则数值模板（覆盖 valueLabels.format）
+    pub format: Option<String>,
+    /// condition 阈值
+    pub threshold: Option<f64>,
+    /// condition 运算符：gt|gte|lt|lte|eq|ne
+    pub operator: Option<String>,
+    /// 单规则文字色覆盖
+    pub color: Option<String>,
+}
+
+/// 条件样式规则
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConditionRule {
+    /// 判定字段（缺省 = y 字段；可为数据表任意数值列）
+    pub field: Option<String>,
+    /// 运算符：gt|gte|lt|lte|eq|ne|between
+    pub operator: String,
+    /// 阈值/区间下界
+    pub value: f64,
+    /// between 上界
+    pub value_to: Option<f64>,
+    /// 命中后的覆盖色
+    pub color: Option<String>,
+    /// 命中后的透明度（fill_opacity）
+    pub opacity: Option<f64>,
+    /// 仅匹配的系列键（None/* = 全部）
+    pub series: Option<String>,
+}
+
+/// 归一化视口（0..1）
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpecViewport {
+    /// x 起点
+    pub x_min: f64,
+    /// x 终点
+    pub x_max: f64,
+    /// y 起点
+    pub y_min: f64,
+    /// y 终点
+    pub y_max: f64,
+}
+
+// ---- v6 headless parts / transition / tooltip / zoom ----
+
+/// 过渡类型
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransitionKind {
+    /// 旧行为（更新重播 enter / live 直切）
+    None,
+    /// 数据/spec 更新插值
+    Update,
+    /// update + 跨图型 morph
+    Morph,
+}
+
+impl Default for TransitionKind {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+/// datum 配对方式
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchKind {
+    Key,
+    Index,
+}
+
+impl Default for MatchKind {
+    fn default() -> Self {
+        Self::Key
+    }
+}
+
+/// 过渡配置
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransitionConfig {
+    pub kind: TransitionKind,
+    pub duration_ms: Option<u32>,
+    pub easing: Option<String>,
+    pub stagger_ms: Option<f64>,
+    pub match_kind: MatchKind,
+}
+
+impl Default for TransitionConfig {
+    fn default() -> Self {
+        Self {
+            kind: TransitionKind::None,
+            duration_ms: None,
+            easing: None,
+            stagger_ms: None,
+            match_kind: MatchKind::Key,
+        }
+    }
+}
+
+/// tooltip 触发方式
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooltipTrigger {
+    None,
+    Item,
+    Axis,
+}
+
+impl Default for TooltipTrigger {
+    fn default() -> Self {
+        Self::Item
+    }
+}
+
+/// tooltip 行模板
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TooltipRowTemplate {
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub format: Option<String>,
+}
+
+/// tooltip 配置
+#[derive(Clone, Debug, PartialEq)]
+pub struct TooltipConfig {
+    pub trigger: TooltipTrigger,
+    pub title: Option<String>,
+    pub rows: Vec<TooltipRowTemplate>,
+    pub value_format: Option<String>,
+    pub share: bool,
+    pub path: Option<String>,
+}
+
+impl Default for TooltipConfig {
+    fn default() -> Self {
+        Self {
+            trigger: TooltipTrigger::Item,
+            title: None,
+            rows: Vec::new(),
+            value_format: None,
+            share: false,
+            path: None,
+        }
+    }
+}
+
+/// zoom 配置
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoomConfig {
+    pub enabled: bool,
+    pub x: bool,
+    pub y: bool,
+    pub pinch: bool,
+    pub pan: bool,
+    pub min_span: f64,
+    pub reset_on_double_click: bool,
+}
+
+impl Default for ZoomConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            x: true,
+            y: true,
+            pinch: true,
+            pan: true,
+            min_span: 0.02,
+            reset_on_double_click: true,
+        }
+    }
+}
+
+/// 单 part 开关
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartToggle {
+    pub show: bool,
+}
+
+/// 图例语义配置
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LegendPartConfig {
+    pub show: Option<bool>,
+    pub position: Option<String>,
+    /// 最大行数（top/bottom 横向图例换行上限）
+    pub max_rows: Option<u32>,
+    /// 点击图例是否切换系列显隐（缺省 true）
+    pub click_toggle: Option<bool>,
+}
+
+/// 语义 parts 配置；字段 None = 沿用旧 axis_config/legend 行为
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PartsConfig {
+    pub axis_x: Option<AxisStyle>,
+    pub axis_y: Option<AxisStyle>,
+    pub grid: Option<GridStyle>,
+    pub legend: Option<LegendPartConfig>,
+    pub title: Option<PartToggle>,
+    pub annotations: Option<PartToggle>,
+}
+
+impl PartsConfig {
+    pub fn axis_x_visible(&self) -> bool {
+        self.axis_x.as_ref().and_then(|s| s.show).unwrap_or(true)
+    }
+    pub fn axis_y_visible(&self) -> bool {
+        self.axis_y.as_ref().and_then(|s| s.show).unwrap_or(true)
+    }
+    pub fn grid_visible(&self) -> bool {
+        self.grid.as_ref().and_then(|g| g.show).unwrap_or(true)
+    }
+    pub fn title_visible(&self) -> bool {
+        self.title.as_ref().map(|t| t.show).unwrap_or(true)
+    }
+    pub fn annotations_visible(&self) -> bool {
+        self.annotations.as_ref().map(|a| a.show).unwrap_or(true)
+    }
+    pub fn legend_visible(&self, default: bool) -> bool {
+        self.legend.as_ref().and_then(|l| l.show).unwrap_or(default)
+    }
+}
+
+/// 特殊标记的富标签配置（宿主可定制文本模板/格式/位置/配色）
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkLabelConfig {
+    /// 标签文本模板；占位符 `{value}` `{series}` `{field}` `{kind}` `{x}`
+    pub text: Option<String>,
+    /// 数值格式（d3-format 子集；缺省按默认数值格式）
+    pub format: Option<String>,
+    /// 位置：inside | top | right | bottom | left | auto
+    pub position: Option<String>,
+    /// 文字色（CSS 色串，宿主已解析 token）
+    pub color: Option<String>,
+    /// 气泡底色（None = 无气泡/符号自带底色）
+    pub background: Option<String>,
+    /// 字号覆盖
+    pub font_size: Option<f64>,
+    /// 气泡内边距覆盖
+    pub padding: Option<f64>,
+}
+
+/// 聚合特殊点标记（max/min/avg/median/sum/first/last/value）
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkPoint {
+    /// 稳定 id（事件/诊断键）
+    pub id: Option<String>,
+    /// 聚合类型或 "value"
+    pub kind: String,
+    /// 聚合字段（None = 编码 y 字段）
+    pub field: Option<String>,
+    /// 限定系列（按 color encoding 字段匹配）
+    pub series: Option<String>,
+    /// kind=value 时的数值（y 坐标）
+    pub value: Option<f64>,
+    /// kind=value 时的 x 数值坐标
+    pub x: Option<f64>,
+    /// kind=value 时的 x 类目名
+    pub category: Option<String>,
+    /// 符号：pin | circle | diamond
+    pub symbol: Option<String>,
+    /// 标记色
+    pub color: Option<String>,
+    /// 符号尺寸
+    pub size: Option<f64>,
+    /// 标签配置
+    pub label: Option<MarkLabelConfig>,
+}
+
+/// 聚合特殊线标记（max/min/avg/median/sum/first/last/value）
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkLine {
+    /// 稳定 id
+    pub id: Option<String>,
+    /// 聚合类型或 "value"
+    pub kind: String,
+    /// 聚合字段（None = 编码 y 字段 / x 轴时 x 字段）
+    pub field: Option<String>,
+    /// 限定系列
+    pub series: Option<String>,
+    /// kind=value 时的数值
+    pub value: Option<f64>,
+    /// 线所在轴：x | y（缺省 y）
+    pub axis: Option<String>,
+    /// 线色
+    pub color: Option<String>,
+    /// 虚线节律
+    pub dash: Option<Vec<f64>>,
+    /// 线宽
+    pub stroke_width: Option<f64>,
+    /// 起点圆点
+    pub start_dot: bool,
+    /// 终点箭头
+    pub end_arrow: bool,
+    /// 标签位置：start | end | top | bottom | left | right
+    pub label_position: Option<String>,
+    /// 标签配置
+    pub label: Option<MarkLabelConfig>,
+}
+
+/// dataZoom 滑块轴
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataZoomAxis {
+    /// x 轴（横向底部滑块）
+    X,
+    /// y 轴（纵向右侧滑块）
+    Y,
+}
+
+/// dataZoom 滑块配置
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataZoomConfig {
+    /// 轴
+    pub axis: DataZoomAxis,
+    /// 是否显示
+    pub show: bool,
+    /// 初始窗口起点（0..1）
+    pub start: f64,
+    /// 初始窗口终点（0..1）
+    pub end: f64,
+    /// 滑块厚度（px；None = 默认）
+    pub size: Option<f64>,
+    /// 是否渲染缩略预览
+    pub mini_chart: Option<bool>,
+    /// 选中区/滑块强调色
+    pub color: Option<String>,
+    /// 轨道底色
+    pub background: Option<String>,
+}
+
+impl DataZoomConfig {
+    /// 有效厚度（px）
+    pub fn effective_size(&self) -> f64 {
+        let default = match self.axis {
+            DataZoomAxis::X => 42.0,
+            DataZoomAxis::Y => 28.0,
+        };
+        self.size.unwrap_or(default).clamp(16.0, 120.0)
+    }
+}
+
+/// 面积填充渐变的停止点（相对 0..1）
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillGradient {
+    /// 渐变停止点
+    pub stops: Vec<deneb_core::GradientStop>,
+    /// 是否横向（缺省纵向 top→bottom）
+    pub horizontal: bool,
 }
 
 /// ChartSpec Builder
@@ -308,6 +868,61 @@ pub struct ChartSpecBuilder {
     live: bool,
     interpolate: Option<Interpolate>,
     bar_mode: Option<BarMode>,
+    key_field: Option<String>,
+    dimensions: Vec<String>,
+    network_layout: Option<String>,
+    parts: Option<PartsConfig>,
+    transition: Option<TransitionConfig>,
+    tooltip: Option<TooltipConfig>,
+    zoom: Option<ZoomConfig>,
+    preset: Option<String>,
+    layers: Vec<OverlayLayer>,
+    y_domain_override: Option<(f64, f64)>,
+}
+
+impl Default for ChartSpec {
+    fn default() -> Self {
+        Self {
+            mark: Mark::Bar,
+            encoding: Encoding::new(),
+            title: None,
+            width: 400.0,
+            height: 300.0,
+            series_style: Vec::new(),
+            reference_lines: Vec::new(),
+            axis_config: None,
+            value_labels: None,
+            bar_radius: None,
+            margin: None,
+            legend: None,
+            font_size: None,
+            live: false,
+            interpolate: None,
+            bar_mode: None,
+            key_field: None,
+            dimensions: Vec::new(),
+            network_layout: None,
+            parts: None,
+            transition: None,
+            tooltip: None,
+            zoom: None,
+            preset: None,
+            layers: Vec::new(),
+            y_domain_override: None,
+            annotations: Vec::new(),
+            color_scale: None,
+            label_rules: Vec::new(),
+            conditions: Vec::new(),
+            mark_points: Vec::new(),
+            mark_lines: Vec::new(),
+            data_zoom: Vec::new(),
+            viewport: None,
+            hovered: None,
+            selected: Vec::new(),
+            hidden_series: Vec::new(),
+            focused_series: None,
+        }
+    }
 }
 
 impl ChartSpecBuilder {
@@ -330,6 +945,16 @@ impl ChartSpecBuilder {
             live: false,
             interpolate: None,
             bar_mode: None,
+            key_field: None,
+            dimensions: Vec::new(),
+            network_layout: None,
+            parts: None,
+            transition: None,
+            tooltip: None,
+            zoom: None,
+            preset: None,
+            layers: Vec::new(),
+            y_domain_override: None,
         }
     }
 
@@ -442,6 +1067,66 @@ impl ChartSpecBuilder {
         self
     }
 
+    /// 设置稳定 datum 身份字段
+    pub fn key_field(mut self, key: Option<String>) -> Self {
+        self.key_field = key;
+        self
+    }
+
+    /// 设置 parallel 维度字段
+    pub fn dimensions(mut self, dims: Vec<String>) -> Self {
+        self.dimensions = dims;
+        self
+    }
+
+    /// 设置 network 布局
+    pub fn network_layout(mut self, layout: Option<String>) -> Self {
+        self.network_layout = layout;
+        self
+    }
+
+    /// 设置语义 parts 配置
+    pub fn parts(mut self, parts: Option<PartsConfig>) -> Self {
+        self.parts = parts;
+        self
+    }
+
+    /// 设置过渡配置
+    pub fn transition(mut self, transition: Option<TransitionConfig>) -> Self {
+        self.transition = transition;
+        self
+    }
+
+    /// 设置 tooltip 配置
+    pub fn tooltip(mut self, tooltip: Option<TooltipConfig>) -> Self {
+        self.tooltip = tooltip;
+        self
+    }
+
+    /// 设置 zoom 配置
+    pub fn zoom(mut self, zoom: Option<ZoomConfig>) -> Self {
+        self.zoom = zoom;
+        self
+    }
+
+    /// 设置 preset 名
+    pub fn preset(mut self, preset: Option<String>) -> Self {
+        self.preset = preset;
+        self
+    }
+
+    /// 设置叠加图层
+    pub fn layers(mut self, layers: Vec<OverlayLayer>) -> Self {
+        self.layers = layers;
+        self
+    }
+
+    /// 覆盖共享 y 值域（复合层编排用）
+    pub fn y_domain_override(mut self, domain: Option<(f64, f64)>) -> Self {
+        self.y_domain_override = domain;
+        self
+    }
+
     /// 构建 ChartSpec
     pub fn build(self) -> Result<ChartSpec, crate::error::ComponentError> {
         // 验证 mark 必须设置
@@ -495,6 +1180,17 @@ impl ChartSpecBuilder {
             live: self.live,
             interpolate: self.interpolate,
             bar_mode: self.bar_mode,
+            key_field: self.key_field,
+            dimensions: self.dimensions,
+            network_layout: self.network_layout,
+            parts: self.parts,
+            transition: self.transition,
+            tooltip: self.tooltip,
+            zoom: self.zoom,
+            preset: self.preset,
+            layers: self.layers,
+            y_domain_override: self.y_domain_override,
+            ..Default::default()
         })
     }
 }
@@ -589,6 +1285,8 @@ pub struct SeriesStyle {
     pub pattern_color: Option<String>,
     /// 填充图案线间距（px；None = 既有自适度——(w+h)/200 下限 6）
     pub pattern_spacing: Option<f64>,
+    /// 面积/填充渐变色（None = 缺省面积渐变）
+    pub fill_gradient: Option<FillGradient>,
 }
 
 impl SeriesStyle {
@@ -605,6 +1303,7 @@ impl SeriesStyle {
             point: None,
             pattern_color: None,
             pattern_spacing: None,
+            fill_gradient: None,
         }
     }
 }
@@ -717,6 +1416,14 @@ pub struct AxisStyle {
     /// 同源——组内子带间隙合计 = 带宽 ×p、均分于子带间；None = 子带无
     /// 间隙。当前 bar group 模式消费）
     pub group_padding: Option<f64>,
+    /// 期望刻度数量覆盖（近似 max ticks；None = 自适应）
+    pub tick_count: Option<u32>,
+    /// 刻度标签旋转角度（度；None = 0）
+    pub label_rotate: Option<f64>,
+    /// 时间轴标签格式（%Y/%m/%d/%H:%M 子集；None = 默认为秒数）
+    pub time_format: Option<String>,
+    /// 刻度标签后缀单位
+    pub unit: Option<String>,
 }
 
 /// 轴配置（v5 样式面）
@@ -783,8 +1490,17 @@ impl ChartSpec {
         exact.or_else(|| self.series_style.iter().find(|s| s.field_value == "*"))
     }
 
+    /// 图例点击是否切换系列显隐（parts.legend.click_toggle，缺省 true）
+    pub fn legend_click_toggle(&self) -> bool {
+        self.parts
+            .as_ref()
+            .and_then(|p| p.legend.as_ref())
+            .and_then(|l| l.click_toggle)
+            .unwrap_or(true)
+    }
+
     /// 图例显隐判定（v5 legend 面）：`Some(false)` 恒隐；`Some(true)` 恒显
-    /// （单系列图例也画）；`None` = 缺省（≥2 系列自动，T26 既有语义）。
+    /// （单系列图例也画）；`None` = 缺省（≥2 系列自动，既有语义）。
     pub fn legend_visible(&self, series_count: usize) -> bool {
         match self.legend {
             Some(false) => false,
@@ -1130,6 +1846,7 @@ mod tests {
                     point: None,
                     pattern_color: None,
                     pattern_spacing: None,
+                    fill_gradient: None,
                 },
             ])
             .build()

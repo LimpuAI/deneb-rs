@@ -1,20 +1,23 @@
 //! 雷达图演示
 
 use deneb_component::{
-    RadarChart, ChartSpec, DarkTheme, DefaultTheme, Encoding, Field, ForestTheme, Mark,
-    NordicTheme, CappuccinoTheme,
+    CappuccinoTheme, ChartSpec, DarkTheme, DefaultTheme, Encoding, Field, ForestTheme, Mark,
+    NordicTheme, RadarChart,
 };
 use deneb_core::parser::csv::parse_csv;
-use deneb_demo::{parse_theme_name, parse_wasm_args, render_and_show, sample_data, DemoApp,
-    TinySkiaRenderer};
 use deneb_demo::wasm_host::{ParserPaths, WasmHost};
+use deneb_demo::{
+    parse_theme_name, parse_wasm_args, render_and_show, sample_data, DemoApp, TinySkiaRenderer,
+};
 use deneb_wit::wit_types::WitChartSpec;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let csv = sample_data::radar_chart_csv();
 
     if let Some(args) = parse_wasm_args() {
-        let parsers = args.deps_dir.as_deref()
+        let parsers = args
+            .deps_dir
+            .as_deref()
             .map(ParserPaths::from_dir)
             .unwrap_or_default();
         let mut host = WasmHost::from_file_with_parsers(&args.wasm_path, parsers)?;
@@ -43,11 +46,31 @@ fn run_direct(csv: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     let theme_name = parse_theme_name();
     match theme_name.as_deref() {
-        Some("dark") => render_and_show(DarkTheme, |t| RadarChart::render(&spec, t, &table), "Deneb - Radar"),
-        Some("forest") => render_and_show(ForestTheme, |t| RadarChart::render(&spec, t, &table), "Deneb - Radar"),
-        Some("nordic") => render_and_show(NordicTheme, |t| RadarChart::render(&spec, t, &table), "Deneb - Radar"),
-        Some("cappuccino") => render_and_show(CappuccinoTheme, |t| RadarChart::render(&spec, t, &table), "Deneb - Radar"),
-        _ => render_and_show(DefaultTheme, |t| RadarChart::render(&spec, t, &table), "Deneb - Radar"),
+        Some("dark") => render_and_show(
+            DarkTheme,
+            |t| RadarChart::render(&spec, t, &table),
+            "Deneb - Radar",
+        ),
+        Some("forest") => render_and_show(
+            ForestTheme,
+            |t| RadarChart::render(&spec, t, &table),
+            "Deneb - Radar",
+        ),
+        Some("nordic") => render_and_show(
+            NordicTheme,
+            |t| RadarChart::render(&spec, t, &table),
+            "Deneb - Radar",
+        ),
+        Some("cappuccino") => render_and_show(
+            CappuccinoTheme,
+            |t| RadarChart::render(&spec, t, &table),
+            "Deneb - Radar",
+        ),
+        _ => render_and_show(
+            DefaultTheme,
+            |t| RadarChart::render(&spec, t, &table),
+            "Deneb - Radar",
+        ),
     }
 }
 
@@ -79,6 +102,7 @@ fn run_wasm(host: &mut WasmHost, data: &[u8]) -> Result<(), Box<dyn std::error::
         live: None,
         interpolate: None,
         bar_mode: None,
+        ..Default::default()
     };
 
     let wit_result = host.render(data, "csv", &wit_spec)?;

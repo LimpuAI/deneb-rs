@@ -13,30 +13,33 @@
 //! 本 crate 是 deneb-rs 可视化库的核心，不依赖任何前端框架或运行时，
 //! 仅负责数据转换和 Canvas 2D 指令生成。
 
-
-pub mod data;
-pub mod style;
-pub mod instruction;
-pub mod layer;
-pub mod scale;
-pub mod error;
-pub mod parser;
 pub mod algorithm;
-pub mod interaction;
 pub mod anim;
 pub mod color;
+pub mod data;
+pub mod error;
+pub mod instruction;
+pub mod interaction;
+pub mod layer;
+pub mod palette;
+pub mod parser;
+pub mod scale;
+pub mod style;
 
 // 重新导出常用类型
-pub use data::{DataTable, Column, FieldValue, DataType, Schema};
-pub use style::{FillStyle, StrokeStyle, Gradient, GradientKind, GradientStop};
-pub use style::{TextStyle, FontWeight, FontStyle, TextAnchor, TextBaseline};
-pub use instruction::{DrawCmd, PathSegment, CanvasOp, RenderOutput};
-pub use layer::{LayerKind, Layer, RenderLayers};
-pub use scale::{Scale, ScaleDomain, ScaleRange, LinearScale, LogScale, TimeScale, OrdinalScale, BandScale};
-pub use error::{CoreError, DataFormat};
-pub use parser::*;
 pub use algorithm::*;
-pub use interaction::{HitRegion, BoundingBox, HitResult, HoverEffect};
+pub use anim::{alpha_fill, brighten_fill, lerp, ChartAnim, Easing, InteractionState, MarkAnim};
+pub use color::{lighten, mix_toward, with_alpha, Rgba};
+pub use data::{Column, DataTable, DataType, FieldValue, Schema};
+pub use error::{CoreError, DataFormat};
+pub use instruction::{CanvasOp, DrawCmd, PathSegment, RenderOutput};
+pub use interaction::{BoundingBox, HitRegion, HitResult, HoverEffect};
 pub use interaction::{CoordLookup, SimpleLookup};
-pub use anim::{Easing, InteractionState, ChartAnim, MarkAnim, brighten_fill, alpha_fill, lerp};
-pub use color::{Rgba, with_alpha, lighten, mix_toward};
+pub use layer::{Layer, LayerKind, RenderLayers};
+pub use palette::adaptive_palette;
+pub use parser::*;
+pub use scale::{
+    BandScale, LinearScale, LogScale, OrdinalScale, Scale, ScaleDomain, ScaleRange, TimeScale,
+};
+pub use style::{FillStyle, Gradient, GradientKind, GradientStop, StrokeStyle};
+pub use style::{FontStyle, FontWeight, TextAnchor, TextBaseline, TextStyle};

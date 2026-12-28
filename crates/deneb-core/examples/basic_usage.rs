@@ -3,8 +3,8 @@
 // 展示 deneb-core 的基本功能，包括数据创建、比例尺使用和绘图指令生成。
 
 use deneb_core::{
-    Column, DataType, DataTable, FieldValue, LinearScale, BandScale, DrawCmd, Scale,
-    FillStyle, StrokeStyle, TextStyle, TextAnchor, RenderOutput, RenderLayers, LayerKind,
+    BandScale, Column, DataTable, DataType, DrawCmd, FieldValue, FillStyle, LayerKind, LinearScale,
+    RenderLayers, RenderOutput, Scale, StrokeStyle, TextAnchor, TextStyle,
 };
 
 fn main() {
@@ -32,18 +32,31 @@ fn main() {
     ];
     table.add_column(Column::new("value", DataType::Quantitative, values));
 
-    println!("  ✓ 数据表创建成功: {} 行 x {} 列", table.row_count(), table.column_count());
+    println!(
+        "  ✓ 数据表创建成功: {} 行 x {} 列",
+        table.row_count(),
+        table.column_count()
+    );
 
     // 2. 创建比例尺
     println!("\n📏 创建比例尺...");
 
     // 线性比例尺 (用于数值)
     let y_scale = LinearScale::new(0.0, 40.0, 300.0, 0.0);
-    println!("  ✓ Y 轴线性比例尺: domain {:?}, range {:?}", y_scale.domain(), y_scale.range());
+    println!(
+        "  ✓ Y 轴线性比例尺: domain {:?}, range {:?}",
+        y_scale.domain(),
+        y_scale.range()
+    );
 
     // 条形比例尺 (用于类别)
     let x_scale = BandScale::new(
-        vec!["A".to_string(), "B".to_string(), "C".to_string(), "D".to_string()],
+        vec![
+            "A".to_string(),
+            "B".to_string(),
+            "C".to_string(),
+            "D".to_string(),
+        ],
         50.0,
         450.0,
         0.1,
@@ -66,7 +79,7 @@ fn main() {
         corner_radius: None,
         corner_radii: None,
         id: None,
-});
+    });
 
     // 为每个类别绘制柱子
     for (_i, row) in (0..table.row_count()).enumerate() {
@@ -94,7 +107,7 @@ fn main() {
                 corner_radius: Some(4.0),
                 corner_radii: None,
                 id: None,
-});
+            });
         }
     }
 
@@ -126,7 +139,10 @@ fn main() {
 
     // 更新数据层
     layers.update_layer(LayerKind::Data, output.clone());
-    println!("  ✓ 数据层已更新，包含 {} 个指令", layers.get_layer(LayerKind::Data).unwrap().commands.len());
+    println!(
+        "  ✓ 数据层已更新，包含 {} 个指令",
+        layers.get_layer(LayerKind::Data).unwrap().commands.len()
+    );
 
     // 标记所有层为干净
     layers.mark_all_clean();

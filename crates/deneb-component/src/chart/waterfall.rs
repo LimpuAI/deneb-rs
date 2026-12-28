@@ -3,11 +3,11 @@
 //! 将 ChartSpec 和 DataTable 渲染为瀑布图的 Canvas 指令。
 //! 累计基线计算，正值绿色、负值红色，最后一根柱为合计。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::{compute_layout, LayoutResult, PlotArea};
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
 use deneb_core::*;
 
 /// WaterfallChart 渲染器
@@ -41,29 +41,33 @@ impl WaterfallChart {
         }
 
         // 2. 提取数据
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "x encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let y_field = spec.encoding.y.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "y encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("x field '{}' not found in data", x_field.name),
-            }
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found in data", x_field.name),
+                })?;
 
-        let y_column = data.get_column(&y_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("y field '{}' not found in data", y_field.name),
-            }
-        })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("y field '{}' not found in data", y_field.name),
+                })?;
 
         // 3. 计算瀑布数据（含合计柱）
         let bars = Self::compute_waterfall(x_column, y_column, data.row_count());
@@ -84,26 +88,42 @@ impl WaterfallChart {
         let mut hit_regions = Vec::new();
 
         // 背景层
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, plot_area),
+        );
 
         // 网格层
         if let Some(y_axis) = &layout.y_axis {
-            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(spec, theme, &y_axis.tick_positions, plot_area));
+            layers.update_layer(
+                LayerKind::Grid,
+                super::shared::render_grid_horizontal(
+                    spec,
+                    theme,
+                    &y_axis.tick_positions,
+                    plot_area,
+                ),
+            );
         }
 
         // 数据层
-        let (data_commands, bar_regions) = Self::render_bars(
-            theme, &x_scale, &y_scale, &bars, plot_area, data,
-        )?;
+        let (data_commands, bar_regions) =
+            Self::render_bars(theme, &x_scale, &y_scale, &bars, plot_area, data)?;
         layers.update_layer(LayerKind::Data, data_commands);
         hit_regions.extend(bar_regions);
 
         // 轴层
-        layers.update_layer(LayerKind::Axis, Self::render_axes(spec, theme, &layout, plot_area, &bars, &x_scale));
+        layers.update_layer(
+            LayerKind::Axis,
+            Self::render_axes(spec, theme, &layout, plot_area, &bars, &x_scale),
+        );
 
         // 标题层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -143,10 +163,16 @@ impl WaterfallChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -171,10 +197,7 @@ impl WaterfallChart {
                 .unwrap_or("")
                 .to_string();
 
-            let value = y_column
-                .get(i)
-                .and_then(|v| v.as_numeric())
-                .unwrap_or(0.0);
+            let value = y_column.get(i).and_then(|v| v.as_numeric()).unwrap_or(0.0);
 
             bars.push(WaterfallBar {
                 label,
@@ -205,12 +228,7 @@ impl WaterfallChart {
     ) -> Result<(BandScale, LinearScale), ComponentError> {
         // X 轴：BandScale（所有类别 + 合计）
         let categories: Vec<String> = bars.iter().map(|b| b.label.clone()).collect();
-        let x_scale = BandScale::new(
-            categories,
-            plot_area.x,
-            plot_area.x + plot_area.width,
-            0.1,
-        );
+        let x_scale = BandScale::new(categories, plot_area.x, plot_area.x + plot_area.width, 0.1);
 
         // Y 轴：LinearScale，从 0 开始
         let mut min = 0.0f64;
@@ -238,12 +256,7 @@ impl WaterfallChart {
         // 运行峰值，含合计柱）
         let max = crate::layout::resolve_y_domain_max(spec, max);
 
-        let y_scale = LinearScale::new(
-            min,
-            max,
-            plot_area.y + plot_area.height,
-            plot_area.y,
-        );
+        let y_scale = LinearScale::new(min, max, plot_area.y + plot_area.height, plot_area.y);
 
         Ok((x_scale, y_scale))
     }
@@ -260,16 +273,17 @@ impl WaterfallChart {
         let mut output = RenderOutput::new();
         let mut hit_regions = Vec::new();
 
-        // 语义涨跌色(T27:theme 通道,去硬编码绿/红)
+        // 语义涨跌色(theme 通道,去硬编码绿/红)
         let (up_color, down_color) = theme.semantic_up_down();
         let baseline_zero = y_scale.map(0.0);
 
         for (i, bar) in bars.iter().enumerate() {
-            let band_start = x_scale.band_start(&bar.label).ok_or_else(|| {
-                ComponentError::InvalidConfig {
-                    reason: format!("category '{}' not found in x scale", bar.label),
-                }
-            })?;
+            let band_start =
+                x_scale
+                    .band_start(&bar.label)
+                    .ok_or_else(|| ComponentError::InvalidConfig {
+                        reason: format!("category '{}' not found in x scale", bar.label),
+                    })?;
 
             let band_width = x_scale.band_width();
 
@@ -305,7 +319,7 @@ impl WaterfallChart {
                 corner_radius: None,
                 corner_radii: None,
                 id: Some(i as u32),
-});
+            });
 
             // 收集行数据
             let row_data = if i < data.row_count() {
@@ -317,16 +331,9 @@ impl WaterfallChart {
                 vec![FieldValue::Numeric(bar.value)]
             };
 
-            let region = HitRegion::from_rect(
-                band_start,
-                bar_y,
-                band_width,
-                bar_height,
-                i,
-                None,
-                row_data,
-            )
-            .with_hover(HoverEffect::brighten(0.08));
+            let region =
+                HitRegion::from_rect(band_start, bar_y, band_width, bar_height, i, None, row_data)
+                    .with_hover(HoverEffect::brighten(0.08));
             hit_regions.push(region);
         }
 
@@ -356,7 +363,7 @@ impl WaterfallChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
 
             let tick_size = theme.layout_config().tick_length;
             // 使用瀑布柱的标签
@@ -378,7 +385,7 @@ impl WaterfallChart {
                     dash: None,
                     line_cap: None,
                     id: None,
-});
+                });
 
                 let text_style = TextStyle::new()
                     .with_font_size(theme.tick_font_size())
@@ -425,7 +432,7 @@ impl WaterfallChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
 
             let tick_size = theme.layout_config().tick_length;
             for (tick_pos, label) in y_axis.tick_positions.iter().zip(y_axis.tick_labels.iter()) {
@@ -439,7 +446,7 @@ impl WaterfallChart {
                     dash: None,
                     line_cap: None,
                     id: None,
-});
+                });
 
                 let text_style = TextStyle::new()
                     .with_font_size(theme.tick_font_size())
@@ -464,7 +471,7 @@ impl WaterfallChart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{Encoding, Mark, Field};
+    use crate::spec::{Encoding, Field, Mark};
     use crate::theme::DefaultTheme;
     use deneb_core::{Column, DataType, FieldValue};
 
@@ -554,10 +561,7 @@ mod tests {
             Column::new(
                 "value",
                 DataType::Quantitative,
-                vec![
-                    FieldValue::Numeric(10.0),
-                    FieldValue::Numeric(20.0),
-                ],
+                vec![FieldValue::Numeric(10.0), FieldValue::Numeric(20.0)],
             ),
         ]);
 
@@ -585,10 +589,7 @@ mod tests {
             Column::new(
                 "value",
                 DataType::Quantitative,
-                vec![
-                    FieldValue::Numeric(-10.0),
-                    FieldValue::Numeric(-5.0),
-                ],
+                vec![FieldValue::Numeric(-10.0), FieldValue::Numeric(-5.0)],
             ),
         ]);
 
@@ -603,9 +604,8 @@ mod tests {
     fn test_waterfall_validate_data_missing_field() {
         let spec = create_test_spec();
         let theme = DefaultTheme;
-        let data = DataTable::with_columns(vec![
-            Column::new("wrong_field", DataType::Nominal, vec![]),
-        ]);
+        let data =
+            DataTable::with_columns(vec![Column::new("wrong_field", DataType::Nominal, vec![])]);
 
         let result = WaterfallChart::render(&spec, &theme, &data);
         assert!(result.is_err());
@@ -648,7 +648,12 @@ mod tests {
     }
 
     fn wf_plot() -> PlotArea {
-        PlotArea { x: 50.0, y: 30.0, width: 300.0, height: 200.0 }
+        PlotArea {
+            x: 50.0,
+            y: 30.0,
+            width: 300.0,
+            height: 200.0,
+        }
     }
 
     #[test]

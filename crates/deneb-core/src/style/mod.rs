@@ -179,7 +179,10 @@ impl TextStyle {
             }
         };
 
-        format!("{}{}{}px {}", style, weight, self.font_size, self.font_family)
+        format!(
+            "{}{}{}px {}",
+            style, weight, self.font_size, self.font_family
+        )
     }
 }
 

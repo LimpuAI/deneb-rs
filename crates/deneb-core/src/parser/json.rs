@@ -2,7 +2,7 @@
 //!
 //! 解析 JSON 格式的数据为 DataTable，支持对象数组和列式格式。
 
-use crate::data::{DataTable, Column, FieldValue, DataType};
+use crate::data::{Column, DataTable, DataType, FieldValue};
 use crate::error::{CoreError, DataFormat};
 
 /// 解析 JSON 字符串为 DataTable
@@ -30,9 +30,8 @@ pub fn parse_json(input: &str) -> Result<DataTable, CoreError> {
     }
 
     // 尝试解析为 JSON Value
-    let value: serde_json::Value = serde_json::from_str(input).map_err(|e| {
-        CoreError::parse_error(format!("invalid JSON: {}", e), DataFormat::Json)
-    })?;
+    let value: serde_json::Value = serde_json::from_str(input)
+        .map_err(|e| CoreError::parse_error(format!("invalid JSON: {}", e), DataFormat::Json))?;
 
     parse_json_value(value)
 }
@@ -139,9 +138,9 @@ fn try_parse_column_format(arr: &[serde_json::Value]) -> Result<DataTable, CoreE
         ));
     }
 
-    let obj = arr[0]
-        .as_object()
-        .ok_or_else(|| CoreError::parse_error("column format root must be an object", DataFormat::Json))?;
+    let obj = arr[0].as_object().ok_or_else(|| {
+        CoreError::parse_error("column format root must be an object", DataFormat::Json)
+    })?;
 
     parse_column_format_object(obj)
 }
@@ -149,7 +148,9 @@ fn try_parse_column_format(arr: &[serde_json::Value]) -> Result<DataTable, CoreE
 /// 尝试解析列式格式（从根对象）
 ///
 /// 格式：{"columns": ["x", "y"], "types": ["quantitative", "nominal"], "data": [[1, "a"], [2, "b"]]}
-fn try_parse_column_format_root(obj: &serde_json::Map<String, serde_json::Value>) -> Result<DataTable, CoreError> {
+fn try_parse_column_format_root(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<DataTable, CoreError> {
     // 检查是否是列式格式（必须有 columns 和 data 字段）
     if obj.contains_key("columns") && obj.contains_key("data") {
         parse_column_format_object(obj)
@@ -162,7 +163,9 @@ fn try_parse_column_format_root(obj: &serde_json::Map<String, serde_json::Value>
 }
 
 /// 解析列式格式对象
-fn parse_column_format_object(obj: &serde_json::Map<String, serde_json::Value>) -> Result<DataTable, CoreError> {
+fn parse_column_format_object(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<DataTable, CoreError> {
     let columns = obj
         .get("columns")
         .and_then(|v| v.as_array())
@@ -172,13 +175,18 @@ fn parse_column_format_object(obj: &serde_json::Map<String, serde_json::Value>) 
         .iter()
         .map(|v| {
             v.as_str()
-                .ok_or_else(|| CoreError::parse_error("column name must be a string", DataFormat::Json))
+                .ok_or_else(|| {
+                    CoreError::parse_error("column name must be a string", DataFormat::Json)
+                })
                 .map(|s| s.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
 
     if column_names.is_empty() {
-        return Err(CoreError::parse_error("no columns specified", DataFormat::Json));
+        return Err(CoreError::parse_error(
+            "no columns specified",
+            DataFormat::Json,
+        ));
     }
 
     // 获取可选的类型声明
@@ -192,7 +200,10 @@ fn parse_column_format_object(obj: &serde_json::Map<String, serde_json::Value>) 
                     v.as_str()
                         .and_then(|s| parse_data_type_string(s))
                         .ok_or_else(|| {
-                            CoreError::parse_error(format!("invalid data type: {}", v), DataFormat::Json)
+                            CoreError::parse_error(
+                                format!("invalid data type: {}", v),
+                                DataFormat::Json,
+                            )
                         })
                 })
                 .collect()
@@ -220,14 +231,9 @@ fn parse_column_format_object(obj: &serde_json::Map<String, serde_json::Value>) 
     // 验证数据行长度
     let expected_len = column_names.len();
     for (i, row) in data.iter().enumerate() {
-        let row_array = row
-            .as_array()
-            .ok_or_else(|| {
-                CoreError::parse_error(
-                    format!("data row {} must be an array", i),
-                    DataFormat::Json,
-                )
-            })?;
+        let row_array = row.as_array().ok_or_else(|| {
+            CoreError::parse_error(format!("data row {} must be an array", i), DataFormat::Json)
+        })?;
 
         if row_array.len() != expected_len {
             return Err(CoreError::parse_error(
@@ -246,7 +252,9 @@ fn parse_column_format_object(obj: &serde_json::Map<String, serde_json::Value>) 
     let mut table = DataTable::new();
 
     for (col_idx, col_name) in column_names.iter().enumerate() {
-        let declared_type = declared_types.as_ref().and_then(|types| types.get(col_idx).copied());
+        let declared_type = declared_types
+            .as_ref()
+            .and_then(|types| types.get(col_idx).copied());
 
         let mut values = Vec::new();
         for row in data {
@@ -295,7 +303,7 @@ fn parse_json_value_to_field(value: &serde_json::Value) -> FieldValue {
                     return FieldValue::Timestamp(dt.timestamp() as f64);
                 } else if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
                     return FieldValue::Timestamp(
-                        date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp() as f64
+                        date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp() as f64,
                     );
                 }
             }
@@ -324,7 +332,8 @@ fn infer_type_from_values(values: &[FieldValue]) -> DataType {
         return DataType::Nominal;
     }
 
-    let mut type_counts: std::collections::HashMap<DataType, usize> = std::collections::HashMap::new();
+    let mut type_counts: std::collections::HashMap<DataType, usize> =
+        std::collections::HashMap::new();
 
     for value in values {
         let dt = match value {
@@ -544,7 +553,10 @@ mod tests {
 
     #[test]
     fn test_parse_data_type_string() {
-        assert_eq!(parse_data_type_string("quantitative"), Some(DataType::Quantitative));
+        assert_eq!(
+            parse_data_type_string("quantitative"),
+            Some(DataType::Quantitative)
+        );
         assert_eq!(parse_data_type_string("temporal"), Some(DataType::Temporal));
         assert_eq!(parse_data_type_string("nominal"), Some(DataType::Nominal));
         assert_eq!(parse_data_type_string("ordinal"), Some(DataType::Ordinal));

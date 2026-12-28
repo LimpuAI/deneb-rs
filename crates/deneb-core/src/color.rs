@@ -54,7 +54,10 @@ impl Rgba {
             };
         }
         let lower = c.to_lowercase();
-        if let Some(rest) = lower.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
+        if let Some(rest) = lower
+            .strip_prefix("rgba(")
+            .and_then(|s| s.strip_suffix(')'))
+        {
             let parts: Vec<&str> = rest.split(',').map(|s| s.trim()).collect();
             if parts.len() == 4 {
                 return Some(Self {
@@ -90,7 +93,11 @@ impl Rgba {
 /// 用于置灰(dim × 0.32)、入场淡入等;乘法语义与 Canvas globalAlpha 一致。
 pub fn with_alpha(color: &str, alpha: f64) -> String {
     match Rgba::parse(color) {
-        Some(rgba) => Rgba { a: (rgba.a * alpha.clamp(0.0, 1.0)).min(1.0), ..rgba }.to_css(),
+        Some(rgba) => Rgba {
+            a: (rgba.a * alpha.clamp(0.0, 1.0)).min(1.0),
+            ..rgba
+        }
+        .to_css(),
         None => color.to_string(),
     }
 }
@@ -143,7 +150,8 @@ pub fn mix_toward(color: &str, target: &str, amount: f64) -> String {
     match (Rgba::parse(color), Rgba::parse(target)) {
         (Some(c), Some(t)) => {
             let a = amount.clamp(0.0, 1.0);
-            let mix = |a0: u8, b0: u8| -> u8 { (a0 as f64 + (b0 as f64 - a0 as f64) * a).round() as u8 };
+            let mix =
+                |a0: u8, b0: u8| -> u8 { (a0 as f64 + (b0 as f64 - a0 as f64) * a).round() as u8 };
             Rgba {
                 r: mix(c.r, t.r),
                 g: mix(c.g, t.g),

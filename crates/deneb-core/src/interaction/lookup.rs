@@ -3,7 +3,7 @@
 //! 提供像素坐标到数据空间的反向映射能力。
 
 use crate::data::FieldValue;
-use crate::interaction::{HitResult, HitRegion};
+use crate::interaction::{HitRegion, HitResult};
 use crate::scale::{LinearScale, Scale};
 
 /// 坐标反查接口 — 像素坐标到数据空间的反向映射
