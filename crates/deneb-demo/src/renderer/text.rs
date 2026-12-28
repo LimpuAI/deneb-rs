@@ -4,7 +4,7 @@
 //! 核心区别：所有字形共享同一基线，outline_glyph 自动处理
 //! 亚像素定位，draw() 回调直接给出相对于 px_bounds 的像素坐标。
 
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
+use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont};
 use deneb_core::{TextAnchor, TextBaseline};
 
 /// 字体状态

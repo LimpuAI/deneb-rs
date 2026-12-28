@@ -2,9 +2,7 @@
 //!
 //! 展示如何使用 deneb-component 的声明式 API 创建图表规格
 
-use deneb_component::{
-    ChartSpec, DarkTheme, DefaultTheme, Encoding, Field, Mark, Theme,
-};
+use deneb_component::{ChartSpec, DarkTheme, DefaultTheme, Encoding, Field, Mark, Theme};
 
 fn main() {
     // 示例 1: 创建简单的折线图规格
@@ -24,7 +22,10 @@ fn main() {
     println!("=== Line Chart Spec ===");
     println!("Mark: {}", line_chart_spec.mark);
     println!("Title: {:?}", line_chart_spec.title);
-    println!("Size: {} x {}", line_chart_spec.width, line_chart_spec.height);
+    println!(
+        "Size: {} x {}",
+        line_chart_spec.width, line_chart_spec.height
+    );
     println!(
         "X Field: {} ({})",
         line_chart_spec.encoding.x.as_ref().unwrap().name,
@@ -62,19 +63,21 @@ fn main() {
     let dark_theme = DarkTheme;
 
     println!("\n=== Theme Comparison ===");
-    println!("Default Theme Background: {}", default_theme.background_color());
-    println!("Dark Theme Background: {}", dark_theme.background_color());
     println!(
-        "Default Palette (5): {:?}",
-        default_theme.palette(5)
+        "Default Theme Background: {}",
+        default_theme.background_color()
     );
+    println!("Dark Theme Background: {}", dark_theme.background_color());
+    println!("Default Palette (5): {:?}", default_theme.palette(5));
     println!("Dark Palette (5): {:?}", dark_theme.palette(5));
 
     // 示例 4: 边距计算
     let padding = default_theme.margin();
     println!("\n=== Layout ===");
-    println!("Padding: top={}, right={}, bottom={}, left={}",
-             padding.top, padding.right, padding.bottom, padding.left);
+    println!(
+        "Padding: top={}, right={}, bottom={}, left={}",
+        padding.top, padding.right, padding.bottom, padding.left
+    );
     println!("Horizontal padding: {}", padding.horizontal());
     println!("Vertical padding: {}", padding.vertical());
 

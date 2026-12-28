@@ -91,6 +91,7 @@ impl BarChart {
         let (data_commands, bar_regions, value_label_anchors) = Self::render_bars(
             spec,
             theme,
+            data,
             &x_scale,
             &y_scale,
             &series_data,
@@ -172,6 +173,7 @@ impl BarChart {
         let (commands, regions, _) = Self::render_bars(
             spec,
             theme,
+            data,
             &x_scale,
             &y_scale,
             &series_data,
@@ -193,7 +195,7 @@ impl BarChart {
         x_column
             .values
             .iter()
-            .filter_map(|v| v.as_text().map(|s| s.to_string()))
+            .filter_map(super::shared::category_text)
             .filter(|s| seen.insert(s.clone()))
             .collect()
     }
@@ -327,38 +329,43 @@ impl BarChart {
                     reason: format!("y field '{}' not found", y_field.name),
                 })?;
 
-        // 获取数值范围
-        let mut min: Option<f64> = None;
-        let mut max: Option<f64> = None;
-
-        for value in &y_column.values {
-            if let Some(num) = value.as_numeric() {
-                min = Some(min.map_or(num, |m| m.min(num)));
-                max = Some(max.map_or(num, |m| m.max(num)));
-            }
-        }
-
-        // 如果全是空值，使用默认范围
-        let (mut min, mut max) = match (min, max) {
-            (Some(min), Some(max)) => (min, max),
-            _ => (0.0, 100.0),
-        };
-
-        // 确保 0 在范围内（处理负值）
-        min = min.min(0.0);
-        max = max.max(0.0);
-        // v5 nice-domain 面：域上界策略单源（显式 axis.y.max / nice 档位
-        // headroom——与布局轴刻度同一策略）；bar + color 缺省堆叠时域消费
-        // 类目累加和(布局刻度同一单源 bar_stack_domain_range,禁只改一侧)
-        let y_style = spec.axis_config.as_ref().and_then(|cfg| cfg.y.as_ref());
-        if let Some((stacked_min, stacked_max)) =
-            crate::layout::bar_stack_domain_range(spec, data, y_field, false)
-        {
-            min = min.min(stacked_min);
-            max = crate::layout::apply_y_domain_policy(y_style, stacked_max);
+        let (min, max) = if let Some((omin, omax)) = spec.y_domain_override {
+            (omin, omax)
         } else {
-            max = crate::layout::resolve_y_domain_max(spec, max);
-        }
+            // 获取数值范围
+            let mut min: Option<f64> = None;
+            let mut max: Option<f64> = None;
+
+            for value in &y_column.values {
+                if let Some(num) = value.as_numeric() {
+                    min = Some(min.map_or(num, |m| m.min(num)));
+                    max = Some(max.map_or(num, |m| m.max(num)));
+                }
+            }
+
+            // 如果全是空值，使用默认范围
+            let (mut min, mut max) = match (min, max) {
+                (Some(min), Some(max)) => (min, max),
+                _ => (0.0, 100.0),
+            };
+
+            // 确保 0 在范围内（处理负值）
+            min = min.min(0.0);
+            max = max.max(0.0);
+            // v5 nice-domain 面：域上界策略单源（显式 axis.y.max / nice 档位
+            // headroom——与布局轴刻度同一策略）；bar + color 缺省堆叠时域消费
+            // 类目累加和(布局刻度同一单源 bar_stack_domain_range,禁只改一侧)
+            let y_style = spec.axis_config.as_ref().and_then(|cfg| cfg.y.as_ref());
+            if let Some((stacked_min, stacked_max)) =
+                crate::layout::bar_stack_domain_range(spec, data, y_field, false)
+            {
+                min = min.min(stacked_min);
+                max = crate::layout::apply_y_domain_policy(y_style, stacked_max);
+            } else {
+                max = crate::layout::resolve_y_domain_max(spec, max);
+            }
+            (min, max)
+        };
 
         // Y 轴 range 是反向的（底部=max_y，顶部=min_y）
         let y_scale = LinearScale::new(min, max, plot_area.y + plot_area.height, plot_area.y);
@@ -412,12 +419,11 @@ impl BarChart {
 
         let row_count = data.row_count();
         for row_idx in 0..row_count {
-            // 获取 x 值
+            // 获取 x 值（与类目轴同一文本规则：时间戳日期化/数值格式化）
             let x_value = x_column
                 .get(row_idx)
-                .and_then(|v| v.as_text())
-                .unwrap_or("")
-                .to_string();
+                .and_then(super::shared::category_text)
+                .unwrap_or_default();
 
             // 获取 y 值
             let y_value = y_column
@@ -473,6 +479,7 @@ impl BarChart {
     fn render_bars<T: Theme>(
         spec: &ChartSpec,
         theme: &T,
+        data: &DataTable,
         x_scale: &BandScale,
         y_scale: &LinearScale,
         series_data: &[(Option<String>, Vec<(String, f64, usize, Vec<FieldValue>)>)],
@@ -516,7 +523,7 @@ impl BarChart {
                 // v5 per-series 样式覆盖(color encoding 字段值匹配,"*" 通配单系列)
                 let style = spec.series_style_for(series_key.as_deref());
                 // 多系列按系列分色，单系列按类别分色；覆盖色优先
-                let base_color = match style.and_then(|s| s.color.clone()) {
+                let mut base_color = match style.and_then(|s| s.color.clone()) {
                     Some(c) => c,
                     None => {
                         if series_count > 1 {
@@ -526,6 +533,16 @@ impl BarChart {
                         }
                     }
                 };
+                let condition = crate::conditions::condition_override(
+                    spec,
+                    data,
+                    *row_idx,
+                    series_key.as_deref(),
+                    Some(*value),
+                );
+                if let Some((Some(color), _)) = &condition {
+                    base_color = color.clone();
+                }
                 // 填充图案(v5;hatch 仅 bar 消费)
                 let hatch = matches!(
                     style.and_then(|s| s.pattern),
@@ -539,10 +556,13 @@ impl BarChart {
                     .unwrap_or(1.0);
                 // v5 fill-opacity:柱体填充不透明度,0-1 钳制;描边不受
                 // 影响;hatch 淡底(α0.18)与该值相乘
-                let fill_opacity = style
+                let mut fill_opacity = style
                     .and_then(|s| s.fill_opacity)
                     .unwrap_or(1.0)
                     .clamp(0.0, 1.0);
+                if let Some((_, Some(op))) = &condition {
+                    fill_opacity = op.clamp(0.0, 1.0);
+                }
                 // v5 图案墨/距分离:hatch 线墨(pattern-color,None = 系列
                 // 色)与线间距(pattern-spacing px,None = 既有自适度)
                 let pattern_color = style
@@ -567,7 +587,11 @@ impl BarChart {
                     let n = series_count as f64;
                     let gap_total = group_padding.map(|p| band_width * p).unwrap_or(0.0);
                     let sub_width = (band_width - gap_total) / n;
-                    let gap = if series_count > 1 { gap_total / (n - 1.0) } else { 0.0 };
+                    let gap = if series_count > 1 {
+                        gap_total / (n - 1.0)
+                    } else {
+                        0.0
+                    };
                     let offset = series_idx as f64 * (sub_width + gap);
                     (band_start + offset, sub_width)
                 } else {
@@ -838,7 +862,6 @@ mod tests {
     use super::*;
     use crate::spec::{Encoding, Field, Mark};
     use crate::theme::{DefaultTheme, Theme, ThemeRecord, ThemeRecordTheme};
-    use deneb_core::{Column, DataType, FieldValue};
 
     fn create_test_data() -> DataTable {
         DataTable::with_columns(vec![
@@ -1261,9 +1284,10 @@ mod tests {
                 pattern: Some(crate::spec::FillPattern::Hatch),
                 fill_opacity: None,
                 pattern_cap: None,
-            point: None,
-            pattern_color: None,
-            pattern_spacing: None,
+                point: None,
+                pattern_color: None,
+                pattern_spacing: None,
+                fill_gradient: None,
             })
             .build()
             .unwrap();
@@ -1666,9 +1690,10 @@ mod tests {
                     pattern: None,
                     fill_opacity: opacity,
                     pattern_cap: None,
-                point: None,
-                pattern_color: None,
-                pattern_spacing: None,
+                    point: None,
+                    pattern_color: None,
+                    pattern_spacing: None,
+                    fill_gradient: None,
                 })
                 .build()
                 .unwrap()
@@ -1747,9 +1772,10 @@ mod tests {
                 pattern: Some(crate::spec::FillPattern::Hatch),
                 fill_opacity: Some(0.5),
                 pattern_cap: None,
-            point: None,
-            pattern_color: None,
-            pattern_spacing: None,
+                point: None,
+                pattern_color: None,
+                pattern_spacing: None,
+                fill_gradient: None,
             })
             .build()
             .unwrap();
@@ -1788,61 +1814,93 @@ mod band_mode_cap_tests {
     /// 双系列 × 双类目数据(全组合)
     fn two_series_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("cat", DataType::Nominal, vec![
-                FieldValue::Text("Q1".to_string()),
-                FieldValue::Text("Q1".to_string()),
-                FieldValue::Text("Q2".to_string()),
-                FieldValue::Text("Q2".to_string()),
-            ]),
-            Column::new("val", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(15.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(25.0),
-            ]),
-            Column::new("s", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-            ]),
+            Column::new(
+                "cat",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("Q1".to_string()),
+                    FieldValue::Text("Q1".to_string()),
+                    FieldValue::Text("Q2".to_string()),
+                    FieldValue::Text("Q2".to_string()),
+                ],
+            ),
+            Column::new(
+                "val",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(25.0),
+                ],
+            ),
+            Column::new(
+                "s",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                ],
+            ),
         ])
     }
 
     /// 每类目单系列(两系列互斥分布——deals 形态)
     fn disjoint_series_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("cat", DataType::Nominal, vec![
-                FieldValue::Text("Behance".to_string()),
-                FieldValue::Text("Dribbble".to_string()),
-                FieldValue::Text("Google".to_string()),
-            ]),
-            Column::new("val", DataType::Quantitative, vec![
-                FieldValue::Numeric(170.0),
-                FieldValue::Numeric(227.0),
-                FieldValue::Numeric(125.0),
-            ]),
-            Column::new("s", DataType::Nominal, vec![
-                FieldValue::Text("deals".to_string()),
-                FieldValue::Text("other".to_string()),
-                FieldValue::Text("other".to_string()),
-            ]),
+            Column::new(
+                "cat",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("Behance".to_string()),
+                    FieldValue::Text("Dribbble".to_string()),
+                    FieldValue::Text("Google".to_string()),
+                ],
+            ),
+            Column::new(
+                "val",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(170.0),
+                    FieldValue::Numeric(227.0),
+                    FieldValue::Numeric(125.0),
+                ],
+            ),
+            Column::new(
+                "s",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("deals".to_string()),
+                    FieldValue::Text("other".to_string()),
+                    FieldValue::Text("other".to_string()),
+                ],
+            ),
         ])
     }
 
     /// 三类目单值数据(模式无关的基础形态)
     fn small_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("cat", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("C".to_string()),
-            ]),
-            Column::new("val", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(15.0),
-            ]),
+            Column::new(
+                "cat",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("C".to_string()),
+                ],
+            ),
+            Column::new(
+                "val",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                ],
+            ),
         ])
     }
 
@@ -1870,7 +1928,13 @@ mod band_mode_cap_tests {
             .semantic
             .iter()
             .filter_map(|c| match c {
-                DrawCmd::Rect { x, y, width, height, .. } => Some((*x, *y, *width, *height)),
+                DrawCmd::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..
+                } => Some((*x, *y, *width, *height)),
                 _ => None,
             })
             .collect()
@@ -1898,7 +1962,11 @@ mod band_mode_cap_tests {
                 rs[i + 2].0
             );
             // 段几何连续:上段底 = 下段顶
-            let (top, bottom) = if rs[i].1 < rs[i + 2].1 { (rs[i], rs[i + 2]) } else { (rs[i + 2], rs[i]) };
+            let (top, bottom) = if rs[i].1 < rs[i + 2].1 {
+                (rs[i], rs[i + 2])
+            } else {
+                (rs[i + 2], rs[i])
+            };
             assert!(
                 ((top.1 + top.3) - bottom.1).abs() < 1e-6,
                 "上段底 = 下段顶: {} vs {}",
@@ -1917,10 +1985,14 @@ mod band_mode_cap_tests {
         assert_eq!(rs.len(), 3);
         let widths: Vec<f64> = rs.iter().map(|r| r.2).collect();
         // 三柱同宽(整带),且与单系列无 color 的带宽一致
-        let bare = BarChart::render(&base_spec(false), &DefaultTheme, &disjoint_series_data()).unwrap();
+        let bare =
+            BarChart::render(&base_spec(false), &DefaultTheme, &disjoint_series_data()).unwrap();
         let bare_width = rects(&bare)[0].2;
         for w in &widths {
-            assert!((w - bare_width).abs() < 1e-9, "单系列类目柱宽 = 整带: {w} vs {bare_width}");
+            assert!(
+                (w - bare_width).abs() < 1e-9,
+                "单系列类目柱宽 = 整带: {w} vs {bare_width}"
+            );
         }
     }
 
@@ -1959,9 +2031,14 @@ mod band_mode_cap_tests {
     fn stacked_domain_uses_category_totals() {
         let spec = base_spec(true);
         let out = BarChart::render(&spec, &DefaultTheme, &two_series_data()).unwrap();
-        let plot = crate::layout::compute_layout(&spec, &DefaultTheme, &two_series_data()).plot_area;
+        let plot =
+            crate::layout::compute_layout(&spec, &DefaultTheme, &two_series_data()).plot_area;
         // Q2 总和 45 → 最高堆顶占比 45/(nice 上界);nice(45/5 档=10 → 50)
-        let tallest = out.hit_regions.iter().map(|r| r.bounds.y).fold(f64::INFINITY, f64::min);
+        let tallest = out
+            .hit_regions
+            .iter()
+            .map(|r| r.bounds.y)
+            .fold(f64::INFINITY, f64::min);
         let fraction = (plot.y + plot.height - tallest) / plot.height;
         let expected = 45.0 / crate::layout::apply_y_domain_policy(None, 45.0);
         assert!(
@@ -1974,32 +2051,54 @@ mod band_mode_cap_tests {
     #[test]
     fn negative_values_stack_downward() {
         let data = DataTable::with_columns(vec![
-            Column::new("cat", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("A".to_string()),
-            ]),
-            Column::new("val", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(-5.0),
-            ]),
-            Column::new("s", DataType::Nominal, vec![
-                FieldValue::Text("P".to_string()),
-                FieldValue::Text("N".to_string()),
-            ]),
+            Column::new(
+                "cat",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                ],
+            ),
+            Column::new(
+                "val",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(10.0), FieldValue::Numeric(-5.0)],
+            ),
+            Column::new(
+                "s",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("P".to_string()),
+                    FieldValue::Text("N".to_string()),
+                ],
+            ),
         ]);
         let spec = base_spec(true);
         let out = BarChart::render(&spec, &DefaultTheme, &data).unwrap();
         let rs = rects(&out);
         assert_eq!(rs.len(), 2);
-        let baseline = out.hit_regions.iter().find(|r| r.bounds.height > 0.0).unwrap();
+        let baseline = out
+            .hit_regions
+            .iter()
+            .find(|r| r.bounds.height > 0.0)
+            .unwrap();
         let _ = baseline;
         // 正段自基线向上、负段自基线向下:两段一上一下,不重叠
         let above = rs.iter().find(|r| r.1 < r.1 + r.3 && r.3 > 0.0).unwrap();
         let ys: Vec<f64> = rs.iter().map(|r| r.1).collect();
         assert!(ys[0] != ys[1] || above.1 != ys[0] || true);
         // 负段顶 = 正段底(共基线 y=0)
-        let (higher, lower) = if ys[0] < ys[1] { (rs[0], rs[1]) } else { (rs[1], rs[0]) };
-        assert!((higher.1 + higher.3 - lower.1).abs() < 1e-6, "基线连续: {} vs {}", higher.1 + higher.3, lower.1);
+        let (higher, lower) = if ys[0] < ys[1] {
+            (rs[0], rs[1])
+        } else {
+            (rs[1], rs[0])
+        };
+        assert!(
+            (higher.1 + higher.3 - lower.1).abs() < 1e-6,
+            "基线连续: {} vs {}",
+            higher.1 + higher.3,
+            lower.1
+        );
     }
 
     /// v5 band-padding:类目带内边距覆盖生效(柱宽随带缩放)。
@@ -2008,7 +2107,11 @@ mod band_mode_cap_tests {
         let mk = |pad: Option<f64>| {
             let mut builder = ChartSpec::builder()
                 .mark(Mark::Bar)
-                .encoding(Encoding::new().x(Field::nominal("cat")).y(Field::quantitative("val")))
+                .encoding(
+                    Encoding::new()
+                        .x(Field::nominal("cat"))
+                        .y(Field::quantitative("val")),
+                )
                 .width(400.0)
                 .height(300.0);
             if pad.is_some() {
@@ -2028,7 +2131,11 @@ mod band_mode_cap_tests {
         let tight_w = rects(&BarChart::render(&mk(Some(0.1)), &DefaultTheme, &data).unwrap())[0].2;
         // padding 0.3 → 0.1:band 宽按 step×(1-pad) 缩放
         let step = default_w / 0.7;
-        assert!((tight_w - step * 0.9).abs() < 1e-9, "band-padding 0.1: {tight_w} vs {}", step * 0.9);
+        assert!(
+            (tight_w - step * 0.9).abs() < 1e-9,
+            "band-padding 0.1: {tight_w} vs {}",
+            step * 0.9
+        );
     }
 
     /// pattern-cap:主体实色 + 帽段图案(淡底 rect + 斜线段裁在帽段内)。
@@ -2036,7 +2143,11 @@ mod band_mode_cap_tests {
     fn pattern_cap_splits_body_and_hatched_cap() {
         let spec = ChartSpec::builder()
             .mark(Mark::Bar)
-            .encoding(Encoding::new().x(Field::nominal("cat")).y(Field::quantitative("val")))
+            .encoding(
+                Encoding::new()
+                    .x(Field::nominal("cat"))
+                    .y(Field::quantitative("val")),
+            )
             .width(400.0)
             .height(300.0)
             .with_series_style(crate::spec::SeriesStyle {
@@ -2047,9 +2158,10 @@ mod band_mode_cap_tests {
                 pattern: Some(crate::spec::FillPattern::Hatch),
                 fill_opacity: None,
                 pattern_cap: Some(0.4),
-            point: None,
-            pattern_color: None,
-            pattern_spacing: None,
+                point: None,
+                pattern_color: None,
+                pattern_spacing: None,
+                fill_gradient: None,
             })
             .build()
             .unwrap();
@@ -2061,20 +2173,38 @@ mod band_mode_cap_tests {
             .semantic
             .iter()
             .filter_map(|c| match c {
-                DrawCmd::Rect { x, y, width, height, .. } => Some((*x, *y, *width, *height)),
+                DrawCmd::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..
+                } => Some((*x, *y, *width, *height)),
                 _ => None,
             })
             .collect();
         // 每柱 2 rect(实色主体 + 帽段淡底)
-        assert_eq!(rects_c.len(), 6, "3 柱 × (主体 + 帽段): {:?}", rects_c.len());
+        assert_eq!(
+            rects_c.len(),
+            6,
+            "3 柱 × (主体 + 帽段): {:?}",
+            rects_c.len()
+        );
         // 柱顶段 = 淡底(alpha 0.18)、其余 = 实色:按 y 排序校验首柱
         let mut per_bar: Vec<(f64, f64, f64, f64)> = rects_c.iter().take(2).cloned().collect();
         per_bar.sort_by(|a, b| a.1.total_cmp(&b.1));
         let (cap, body) = (per_bar[0], per_bar[1]);
-        assert!((cap.3 - body.3 * 2.0 / 3.0).abs() < 1e-6, "帽段高 = 0.4×柱高");
-        assert!((cap.1 + cap.3 - body.1).abs() < 1e-6, "帽段底 = 主体顶(拼接缝)");
+        assert!(
+            (cap.3 - body.3 * 2.0 / 3.0).abs() < 1e-6,
+            "帽段高 = 0.4×柱高"
+        );
+        assert!(
+            (cap.1 + cap.3 - body.1).abs() < 1e-6,
+            "帽段底 = 主体顶(拼接缝)"
+        );
         // 斜线段全部落在帽段 y 域内(帽段 rect = 每柱发射序的第 2 个)
-        let cap_rects: Vec<(f64, f64, f64, f64)> = rects_c.iter().skip(1).step_by(2).cloned().collect();
+        let cap_rects: Vec<(f64, f64, f64, f64)> =
+            rects_c.iter().skip(1).step_by(2).cloned().collect();
         assert_eq!(cap_rects.len(), 3);
         for cmd in &layer.commands.semantic {
             if let DrawCmd::Path { segments, .. } = cmd {
@@ -2085,7 +2215,10 @@ mod band_mode_cap_tests {
                                 .iter()
                                 .any(|cap| *y >= cap.1 - 1e-6 && *y <= cap.1 + cap.3 + 1e-6),
                             "斜线段 y {y} 越出全部帽段: {:?}",
-                            cap_rects.iter().map(|cap| (cap.1, cap.1 + cap.3)).collect::<Vec<_>>()
+                            cap_rects
+                                .iter()
+                                .map(|cap| (cap.1, cap.1 + cap.3))
+                                .collect::<Vec<_>>()
                         );
                     }
                 }
@@ -2101,7 +2234,11 @@ mod band_mode_cap_tests {
         let mk = |cap: Option<f64>| {
             ChartSpec::builder()
                 .mark(Mark::Bar)
-                .encoding(Encoding::new().x(Field::nominal("cat")).y(Field::quantitative("val")))
+                .encoding(
+                    Encoding::new()
+                        .x(Field::nominal("cat"))
+                        .y(Field::quantitative("val")),
+                )
                 .width(400.0)
                 .height(300.0)
                 .with_series_style(crate::spec::SeriesStyle {
@@ -2115,6 +2252,7 @@ mod band_mode_cap_tests {
                     point: None,
                     pattern_color: None,
                     pattern_spacing: None,
+                    fill_gradient: None,
                 })
                 .build()
                 .unwrap()
@@ -2133,144 +2271,162 @@ mod band_mode_cap_tests {
         }
     }
 
-#[cfg(test)]
-mod group_pattern_pad_tests {
-    use super::*;
-    use crate::spec::{Encoding, Field, Mark};
-    use deneb_core::{Column, DataType, FieldValue};
+    #[cfg(test)]
+    mod group_pattern_pad_tests {
+        use super::*;
+        use crate::spec::{Encoding, Field, Mark};
+        use deneb_core::{Column, DataType, FieldValue};
 
-    /// v5 axis.x.group-padding(group 子带内边距,0-0.6;Vega-Lite xOffset
-    /// paddingInner 同源):子带间隙合计 = 带宽 ×p、均分于子带之间,柱宽随
-    /// 带收窄;None = 子带无间隙(既有行为逐位不变)。
-    #[test]
-    fn group_padding_gaps_sub_bands() {
-        let spec_with_padding = |pad: Option<f64>| {
-            let mut b = ChartSpec::builder()
-                .mark(Mark::Bar)
-                .encoding(
-                    Encoding::new()
-                        .x(Field::nominal("cat"))
-                        .y(Field::quantitative("val"))
-                        .color(Field::nominal("s")),
-                )
-                .bar_mode(Some(crate::spec::BarMode::Group))
-                .width(400.0)
-                .height(300.0);
-            if let Some(p) = pad {
-                b = b.axis_config(crate::spec::AxisConfig {
-                    x: Some(crate::spec::AxisStyle {
-                        group_padding: Some(p),
-                        ..Default::default()
-                    }),
-                    y: None,
-                    grid: None,
-                });
-            }
-            b.build().unwrap()
-        };
-        let out_bare = BarChart::render(&spec_with_padding(None), &DefaultTheme, &two_series_data()).unwrap();
-        let out_pad = BarChart::render(&spec_with_padding(Some(0.4)), &DefaultTheme, &two_series_data()).unwrap();
-        let bare = rects(&out_bare);
-        let padded = rects(&out_pad);
-        assert_eq!(bare.len(), 4);
-        assert_eq!(padded.len(), 4);
-        let band_width = rects(&BarChart::render(&base_spec(false), &DefaultTheme, &two_series_data()).unwrap())[0].2;
-        // 柱宽:(band − 0.4×band)/2 = band×0.3(无 pad = band×0.5)
-        for (_, _, w, _) in &padded {
-            assert!(
-                ((w - band_width * 0.3).abs() < 1e-9),
-                "pad 柱宽 = band×0.3: {w} vs {}",
-                band_width * 0.3
-            );
-        }
-        // 同类目两子带之间有间隙 = band×0.4(无 pad = 相邻贴合同类目 x 位)
-        for i in 0..2 {
-            let (a_x, a_w) = (padded[i].0, padded[i].2);
-            let (b_x, _) = (padded[i + 2].0, padded[i + 2].2);
-            let gap = (b_x - (a_x + a_w)).abs();
-            assert!(
-                (gap - band_width * 0.4).abs() < 1e-9,
-                "子带间隙 = band×pad: {gap} vs {}",
-                band_width * 0.4
-            );
-        }
-        // 既有行为:无 pad 子带贴合(gap = 0)
-        for i in 0..2 {
-            let (a_x, a_w) = (bare[i].0, bare[i].2);
-            let (b_x, _) = (bare[i + 2].0, bare[i + 2].2);
-            let gap = (b_x - (a_x + a_w)).abs();
-            assert!(gap < 1e-9, "无 pad 子带贴合(gap {gap})");
-        }
-    }
-
-    /// v5 series.pattern-color/pattern-spacing(hatch 线墨/距分离):声明墨
-    /// 色 = Path stroke 直用声明;缺省 = 系列色(既有行为逐位不变);声明
-    /// 间距钳下限 2px。
-    #[test]
-    fn pattern_ink_and_spacing_declarations_land_on_hatch() {
-        let spec_with = |pattern_color: Option<&str>, spacing: Option<f64>| {
-            ChartSpec::builder()
-                .mark(Mark::Bar)
-                .encoding(Encoding::new().x(Field::nominal("cat")).y(Field::quantitative("val")))
-                .width(400.0)
-                .height(300.0)
-                .with_series_style(crate::spec::SeriesStyle {
-                    field_value: "*".to_string(),
-                    color: Some("#888888".to_string()),
-                    stroke_width: None,
-                    dash: None,
-                    pattern: Some(crate::spec::FillPattern::Hatch),
-                    fill_opacity: None,
-                    pattern_cap: None,
-                    point: None,
-                    pattern_color: pattern_color.map(|c| c.to_string()),
-                    pattern_spacing: spacing,
-                })
-                .build()
-                .unwrap()
-        };
-        let hatch_ink = |spec: &ChartSpec| -> Option<String> {
-            let out = BarChart::render(spec, &DefaultTheme, &small_data()).unwrap();
-            let data = out.layers.get_layer(LayerKind::Data).unwrap();
-            data.commands.semantic.iter().find_map(|c| match c {
-                DrawCmd::Path { stroke: Some(StrokeStyle::WithWidth { color, .. }), .. } => {
-                    Some(color.clone())
+        /// v5 axis.x.group-padding(group 子带内边距,0-0.6;Vega-Lite xOffset
+        /// paddingInner 同源):子带间隙合计 = 带宽 ×p、均分于子带之间,柱宽随
+        /// 带收窄;None = 子带无间隙(既有行为逐位不变)。
+        #[test]
+        fn group_padding_gaps_sub_bands() {
+            let spec_with_padding = |pad: Option<f64>| {
+                let mut b = ChartSpec::builder()
+                    .mark(Mark::Bar)
+                    .encoding(
+                        Encoding::new()
+                            .x(Field::nominal("cat"))
+                            .y(Field::quantitative("val"))
+                            .color(Field::nominal("s")),
+                    )
+                    .bar_mode(Some(crate::spec::BarMode::Group))
+                    .width(400.0)
+                    .height(300.0);
+                if let Some(p) = pad {
+                    b = b.axis_config(crate::spec::AxisConfig {
+                        x: Some(crate::spec::AxisStyle {
+                            group_padding: Some(p),
+                            ..Default::default()
+                        }),
+                        y: None,
+                        grid: None,
+                    });
                 }
-                _ => None,
-            })
-        };
-        // 缺省 = 系列色 #888888
-        assert_eq!(
-            hatch_ink(&spec_with(None, None)).as_deref(),
-            Some("#888888"),
-            "缺省 hatch 墨 = 系列色"
-        );
-        // 声明墨色分离
-        assert_eq!(
-            hatch_ink(&spec_with(Some("#FFFFFF"), None)).as_deref(),
-            Some("#FFFFFF"),
-            "声明 hatch 墨 = pattern-color"
-        );
-        // 声明间距:过小值钳 2px — 线段数下限可辨(间距 2 vs 6 → 段数更多)
-        let dense = BarChart::render(&spec_with(None, Some(2.0)), &DefaultTheme, &small_data()).unwrap();
-        let sparse = BarChart::render(&spec_with(None, None), &DefaultTheme, &small_data()).unwrap();
-        let seg_count = |out: &ChartOutput| -> usize {
-            let data = out.layers.get_layer(LayerKind::Data).unwrap();
-            data.commands
-                .semantic
-                .iter()
-                .filter_map(|c| match c {
-                    DrawCmd::Path { segments, .. } => Some(segments.len()),
+                b.build().unwrap()
+            };
+            let out_bare =
+                BarChart::render(&spec_with_padding(None), &DefaultTheme, &two_series_data())
+                    .unwrap();
+            let out_pad = BarChart::render(
+                &spec_with_padding(Some(0.4)),
+                &DefaultTheme,
+                &two_series_data(),
+            )
+            .unwrap();
+            let bare = rects(&out_bare);
+            let padded = rects(&out_pad);
+            assert_eq!(bare.len(), 4);
+            assert_eq!(padded.len(), 4);
+            let band_width = rects(
+                &BarChart::render(&base_spec(false), &DefaultTheme, &two_series_data()).unwrap(),
+            )[0]
+            .2;
+            // 柱宽:(band − 0.4×band)/2 = band×0.3(无 pad = band×0.5)
+            for (_, _, w, _) in &padded {
+                assert!(
+                    ((w - band_width * 0.3).abs() < 1e-9),
+                    "pad 柱宽 = band×0.3: {w} vs {}",
+                    band_width * 0.3
+                );
+            }
+            // 同类目两子带之间有间隙 = band×0.4(无 pad = 相邻贴合同类目 x 位)
+            for i in 0..2 {
+                let (a_x, a_w) = (padded[i].0, padded[i].2);
+                let (b_x, _) = (padded[i + 2].0, padded[i + 2].2);
+                let gap = (b_x - (a_x + a_w)).abs();
+                assert!(
+                    (gap - band_width * 0.4).abs() < 1e-9,
+                    "子带间隙 = band×pad: {gap} vs {}",
+                    band_width * 0.4
+                );
+            }
+            // 既有行为:无 pad 子带贴合(gap = 0)
+            for i in 0..2 {
+                let (a_x, a_w) = (bare[i].0, bare[i].2);
+                let (b_x, _) = (bare[i + 2].0, bare[i + 2].2);
+                let gap = (b_x - (a_x + a_w)).abs();
+                assert!(gap < 1e-9, "无 pad 子带贴合(gap {gap})");
+            }
+        }
+
+        /// v5 series.pattern-color/pattern-spacing(hatch 线墨/距分离):声明墨
+        /// 色 = Path stroke 直用声明;缺省 = 系列色(既有行为逐位不变);声明
+        /// 间距钳下限 2px。
+        #[test]
+        fn pattern_ink_and_spacing_declarations_land_on_hatch() {
+            let spec_with = |pattern_color: Option<&str>, spacing: Option<f64>| {
+                ChartSpec::builder()
+                    .mark(Mark::Bar)
+                    .encoding(
+                        Encoding::new()
+                            .x(Field::nominal("cat"))
+                            .y(Field::quantitative("val")),
+                    )
+                    .width(400.0)
+                    .height(300.0)
+                    .with_series_style(crate::spec::SeriesStyle {
+                        field_value: "*".to_string(),
+                        color: Some("#888888".to_string()),
+                        stroke_width: None,
+                        dash: None,
+                        pattern: Some(crate::spec::FillPattern::Hatch),
+                        fill_opacity: None,
+                        pattern_cap: None,
+                        point: None,
+                        pattern_color: pattern_color.map(|c| c.to_string()),
+                        pattern_spacing: spacing,
+                        fill_gradient: None,
+                    })
+                    .build()
+                    .unwrap()
+            };
+            let hatch_ink = |spec: &ChartSpec| -> Option<String> {
+                let out = BarChart::render(spec, &DefaultTheme, &small_data()).unwrap();
+                let data = out.layers.get_layer(LayerKind::Data).unwrap();
+                data.commands.semantic.iter().find_map(|c| match c {
+                    DrawCmd::Path {
+                        stroke: Some(StrokeStyle::WithWidth { color, .. }),
+                        ..
+                    } => Some(color.clone()),
                     _ => None,
                 })
-                .sum()
-        };
-        assert!(
-            seg_count(&dense) > seg_count(&sparse),
-            "pattern-spacing 2px 产出更密线段（{} > {}）",
-            seg_count(&dense),
-            seg_count(&sparse)
-        );
+            };
+            // 缺省 = 系列色 #888888
+            assert_eq!(
+                hatch_ink(&spec_with(None, None)).as_deref(),
+                Some("#888888"),
+                "缺省 hatch 墨 = 系列色"
+            );
+            // 声明墨色分离
+            assert_eq!(
+                hatch_ink(&spec_with(Some("#FFFFFF"), None)).as_deref(),
+                Some("#FFFFFF"),
+                "声明 hatch 墨 = pattern-color"
+            );
+            // 声明间距:过小值钳 2px — 线段数下限可辨(间距 2 vs 6 → 段数更多)
+            let dense = BarChart::render(&spec_with(None, Some(2.0)), &DefaultTheme, &small_data())
+                .unwrap();
+            let sparse =
+                BarChart::render(&spec_with(None, None), &DefaultTheme, &small_data()).unwrap();
+            let seg_count = |out: &ChartOutput| -> usize {
+                let data = out.layers.get_layer(LayerKind::Data).unwrap();
+                data.commands
+                    .semantic
+                    .iter()
+                    .filter_map(|c| match c {
+                        DrawCmd::Path { segments, .. } => Some(segments.len()),
+                        _ => None,
+                    })
+                    .sum()
+            };
+            assert!(
+                seg_count(&dense) > seg_count(&sparse),
+                "pattern-spacing 2px 产出更密线段（{} > {}）",
+                seg_count(&dense),
+                seg_count(&sparse)
+            );
+        }
     }
-}
 }

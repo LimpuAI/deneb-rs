@@ -1,8 +1,22 @@
-/// deneb-viz WIT world definition (v5 — chart style surface)
+/// deneb-viz WIT world definition (v6 — headless parts / transition / tooltip / zoom)
 ///
-/// 演进规则:v5 是当前契约面;首个外部消费方接入后即冻结——此后字段增删
-/// 走 v6(新 world 版本),禁止在已发布版本上就地扩面。v5 新增字段一律
-/// `option<>`,缺省 = v4 行为。
+/// 演进规则:v6 是当前契约面;此后字段增删走 v7(新 world 版本),禁止在
+/// 已发布版本上就地扩面。v6 新增字段一律 `option<>` 或显式空列表/缺省值,
+/// 缺省保持 v5 行为。v5 契约面(已发布)在 v6 中保留字段语义,不兼容 v5
+/// ABI 只在版本号与本文件新增面。
+///
+/// v6 变更(相对 v5):
+/// - `chart` resource 新增 `update-spec` 方法(会话形状演进为 constructor +
+///   七方法);`chart-spec` 增 `key-field` / `dimensions` / `network-layout` /
+///   `parts` / `transition` / `tooltip` / `zoom` / `preset`。
+/// - 会话 `interaction-state` 增 `viewport` / `hidden-series` /
+///   `focused-series`;`render-result` 增 `part-regions`。
+/// - `hit-region` 增 typed `datum-field`、`series-key`、`datum-key`、`part`、
+///   `tooltip`(保留原 `datum: list<field-value>` 兼容面,双写同一数据)。
+/// - 新图族:treemap / calendar / parallel / network 通过 `mark` 词与
+///   `dimensions` / `network-layout` 接入;per-series/parts 语义沿用 v5。
+/// - tooltip 模板由提供方合成结构化 `tooltip-model`,宿主只绘制;不支持
+///   脚本/表达式。
 ///
 /// v5 变更(相对 v4):
 /// - chart-spec 增可选样式面:`series-style`(per-series 颜色/线宽/虚线/
@@ -64,7 +78,7 @@
 /// - hit-region 附带 datum 数据(tooltip);hit-regions 移出 layer(v1 每层重复的修复)
 /// - theme record 注入(修复 v1 spec.theme 被忽略、wasm 路径硬编码 DefaultTheme)
 /// - 移除自由函数 render/hit-test(resource 方法取代;宿主侧 AABB 命中)
-package deneb:viz@5.0.0;
+package deneb:viz@6.0.0;
 
 interface data-parser {
     record schema-field {
@@ -98,6 +112,28 @@ interface chart-renderer {
 
     // ---- 命中区(宿主侧 AABB,datum 供 tooltip) ----
 
+    /// v6:带字段名/语义类型的 datum 单元
+    record datum-field {
+        name: string,
+        value: field-value,
+        data-type: string,
+    }
+
+    /// v6:tooltip 行(提供方已按模板/format 合成)
+    record tooltip-row {
+        label: string,
+        value: string,
+        color: option<string>,
+        swatch: bool,
+    }
+
+    /// v6:结构化 tooltip 模型(宿主只负责绘制)
+    record tooltip-model {
+        title: option<string>,
+        rows: list<tooltip-row>,
+        footer: option<string>,
+    }
+
     record hit-region {
         index: u32,
         series: option<u32>,
@@ -108,17 +144,52 @@ interface chart-renderer {
         datum: list<field-value>,
         /// 声明式 hover 效果(宿主对 draw-cmd.id == index 的指令采样渲染,零 wasm 调用)
         hover: option<hover-effect>,
+        // ---- v6 ----
+        /// 稳定 datum 身份(显式 key-field 或行索引)
+        datum-key: option<string>,
+        /// 系列键(color encoding 字段值;单系列 None)
+        series-key: option<string>,
+        /// 命中语义部件:"mark" | "legend" | "axis" | "annotation"
+        part: string,
+        /// 带字段名/类型的 datum(与 datum 双写同源)
+        datum-fields: list<datum-field>,
+        /// 按 tooltip 配置合成的模型(无配置/关闭时 None)
+        tooltip: option<tooltip-model>,
+    }
+
+    /// v6:parts 几何回传(宿主默认仍按 layers 绘制;几何供后续宿主接管)
+    record part-region {
+        kind: string,
+        id: option<string>,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
     }
 
     record render-result {
         layers: list<layer>,
+        /// v6:parts 布局几何(空 = 无)
+        part-regions: list<part-region>,
     }
 
     // ---- 交互态与动画相位 ----
 
+    /// v6:归一化视口(0..1;提供方按可见域裁剪刻度/命中/tooltip)
+    record viewport {
+        x-min: f64,
+        x-max: f64,
+        y-min: f64,
+        y-max: f64,
+    }
+
     record interaction-state {
         hovered: option<u32>,
         selected: list<u32>,
+        // ---- v6 ----
+        viewport: option<viewport>,
+        hidden-series: list<string>,
+        focused-series: option<string>,
     }
 
     // ---- 主题注入(DesignTokens 派生) ----
@@ -205,6 +276,49 @@ interface chart-renderer {
         /// bar + color 多系列带内布局(缺省 stack = Vega-Lite bar+color
         /// 缺省堆叠;group = 带内按系列数均分子带)
         bar-mode: option<bar-mode>,
+        // ---- v6 headless 语义面 ----
+        /// 稳定 datum 身份字段(缺省行索引;treemap/parallel/calendar 可显式声明)
+        key-field: option<string>,
+        /// parallel 的数值维度字段列表(其余 mark 忽略)
+        dimensions: list<string>,
+        /// network 布局:"force" | "circular"(缺省 force)
+        network-layout: option<string>,
+        /// 语义 parts 配置(与 axis-config/legend 兼容合并,冲突由宿主拒绝)
+        parts: option<chart-parts>,
+        /// 更新/换图过渡配置(缺省 none = 旧行为)
+        transition: option<transition-config>,
+        /// tooltip 配置(缺省 item + 自动 model)
+        tooltip: option<tooltip-config>,
+        /// 缩放/平移配置(缺省关闭;滚轮恒页面滚动,缩放归 pinch)
+        zoom: option<zoom-config>,
+        /// 预设名(缺省名表见提供方/宿主 describe;未知即域错误)
+        preset: option<string>,
+        /// 叠加图层(主 mark 之上按声明顺序绘制;空 = 单层图)
+        layers: list<chart-layer>,
+        /// 富注解(水位线/对齐线/区间带/点标注;与 reference-lines 并存)
+        annotations: list<chart-annotation>,
+        /// 量化色阶(热力图/量化载值)
+        color-scale: option<color-scale-config>,
+        /// 标签规则(valueLabels 的筛选/定位)
+        label-rules: list<label-rule>,
+        /// 条件样式(按数据值覆盖颜色/透明度)
+        conditions: list<condition-rule>,
+        /// 外部预置视口(归一化 0..1)
+        viewport: option<viewport>,
+        /// 外部预置 hover 行索引
+        hovered: option<u32>,
+        /// 外部预置选中行索引集合
+        selected: list<u32>,
+        /// 外部预置隐藏系列
+        hidden-series: list<string>,
+        /// 外部聚焦系列(单系列过滤视图)
+        focused-series: option<string>,
+        /// 聚合特殊点标记（max/min/avg/... 或指定值）
+        mark-points: list<chart-mark-point>,
+        /// 聚合特殊线标记（max/min/avg/... 或指定值）
+        mark-lines: list<chart-mark-line>,
+        /// dataZoom 滑块配置（x/y 轴）
+        data-zoom: list<data-zoom-config>,
     }
 
     // ---- 路径插值词表 ----
@@ -283,6 +397,16 @@ interface chart-renderer {
         pattern-color: option<string>,
         /// 填充图案线间距(px;None = 既有自适度——(w+h)/200 下限 6)
         pattern-spacing: option<f64>,
+        /// 面积/填充渐变（None = 缺省面积渐变）
+        fill-gradient: option<series-gradient>,
+    }
+
+    /// 系列填充渐变（存储点颜色已由宿主解析）
+    record series-gradient {
+        /// 渐变方向：vertical（缺省 top→bottom）| horizontal
+        direction: option<string>,
+        /// 渐变停止点（pos 0..1，低→高）
+        stops: list<gradient-stop>,
     }
 
     /// 参考线取值:number = 轴数据坐标;now = 数据最大值(x 轴取最大 x)
@@ -350,6 +474,14 @@ interface chart-renderer {
         /// 同源——组内子带间隙合计 = 带宽 ×p、均分于子带间;None = 子带
         /// 无间隙。当前 bar group 模式消费)
         group-padding: option<f64>,
+        /// 期望刻度数量覆盖(近似 max ticks)
+        tick-count: option<u32>,
+        /// 刻度标签旋转角度(度)
+        label-rotate: option<f64>,
+        /// 时间轴标签格式(%Y/%m/%d/%H:%M 子集)
+        time-format: option<string>,
+        /// 刻度标签后缀单位
+        unit: option<string>,
     }
 
     record axis-config {
@@ -357,6 +489,220 @@ interface chart-renderer {
         y: option<axis-style>,
         /// 网格可见性(show=false 全隐网格线;None = 显示 — 轴件显隐独立)
         grid: option<grid-style>,
+    }
+
+    /// 叠加图层(组合图:bar+line / line+area / scatter+line 等)
+    record chart-layer {
+        /// 图层标识(图例/tooltip/诊断键)
+        key: string,
+        /// 图层 mark("bar" | "line" | "area" | "scatter")
+        mark: string,
+        /// 图层 y 字段(缺省 = 主 spec y-field)
+        y-field: option<string>,
+        /// 图层 color 分组字段(缺省 = 无分组)
+        color-field: option<string>,
+        /// 图层 per-series 样式覆盖(空 = 无覆盖)
+        series-style: list<series-style>,
+        /// 图层 y 轴样式(position=right = 右轴独立值域;缺省 = 共享主轴值域)
+        axis: option<axis-style>,
+        /// 图层数值标注(缺省 = 不标注)
+        value-labels: option<value-labels-config>,
+        /// 图层路径插值(缺省 = 继承主 spec)
+        interpolate: option<interpolate-method>,
+        /// 图例/tooltip 显示名(缺省 = key)
+        tooltip-label: option<string>,
+        /// 区间带领/误差棒上界字段(mark = band | errorbar 消费)
+        y-field-to: option<string>,
+        /// 图层标签规则
+        label-rules: list<label-rule>,
+    }
+
+    /// 富注解项(v6 表现力面)
+    record chart-annotation {
+        /// line | band | point | label | callout
+        kind: string,
+        /// line/band 所属轴:x | y
+        axis: option<string>,
+        /// line 取值 / band 区间起点
+        value: option<f64>,
+        /// band 区间终点
+        value-to: option<f64>,
+        /// point/label 的 x 数值坐标
+        x: option<f64>,
+        /// point/label 的 y 数值坐标
+        y: option<f64>,
+        /// x 轴类目名(nominal x 对齐线/点标注)
+        category: option<string>,
+        /// 标签/气泡文本
+        text: option<string>,
+        /// 覆盖色(token/spectral 已由宿主解析)
+        color: option<string>,
+        /// band 填充透明度(0-1;缺省 0.12)
+        fill-opacity: option<f64>,
+        /// 线宽覆盖
+        stroke-width: option<f64>,
+        /// 虚线节律
+        dash: option<list<f64>>,
+        /// 标签位置:start|center|end|top|right|bottom|left
+        position: option<string>,
+        /// 稳定注解答 id
+        id: option<string>,
+    }
+
+    /// 量化色阶配置
+    record color-scale-config {
+        /// continuous | quantize | quantile | threshold
+        kind: string,
+        /// 显式值域下界
+        domain-min: option<f64>,
+        /// 显式值域上界
+        domain-max: option<f64>,
+        /// quantize 分段数
+        steps: option<u32>,
+        /// threshold 分界值列表
+        thresholds: list<f64>,
+        /// 显式颜色停靠点(低→高;空 = 主题/色板派生)
+        colors: list<string>,
+        /// 缺失值颜色
+        missing-color: option<string>,
+    }
+
+    /// 标签规则(valueLabels 的筛选/定位)
+    record label-rule {
+        /// all | first | last | min | max | top | series | condition
+        mode: string,
+        /// top 模式数量
+        count: option<u32>,
+        /// series 系列键 / condition 字段名
+        field: option<string>,
+        /// above | below | left | right | inside | auto
+        position: option<string>,
+        /// 数值模板覆盖
+        format: option<string>,
+        /// condition 阈值
+        threshold: option<f64>,
+        /// condition 运算符 gt|gte|lt|lte|eq|ne
+        operator: option<string>,
+        /// 单规则文字色
+        color: option<string>,
+    }
+
+    /// 条件样式规则
+    record condition-rule {
+        /// 判定字段(缺省 = y 字段)
+        field: option<string>,
+        /// gt|gte|lt|lte|eq|ne|between
+        operator: string,
+        /// 阈值/区间下界
+        value: f64,
+        /// between 上界
+        value-to: option<f64>,
+        /// 命中覆盖色
+        color: option<string>,
+        /// 命中透明度(fill_opacity)
+        opacity: option<f64>,
+        /// 限定系列键(None/* = 全部)
+        series: option<string>,
+    }
+
+    /// 特殊标记标签配置（宿主可定制文本模板/格式/位置/配色）
+    record chart-mark-label {
+        /// 文本模板；占位符 {value}/{series}/{field}/{kind}/{x}
+        text: option<string>,
+        /// 数值格式（d3-format 子集，或含 {} 的模板）
+        format: option<string>,
+        /// 位置：inside|top|right|bottom|left
+        position: option<string>,
+        /// 文字色
+        color: option<string>,
+        /// 气泡底色
+        background: option<string>,
+        /// 字号覆盖
+        font-size: option<f64>,
+        /// 气泡内边距覆盖
+        padding: option<f64>,
+    }
+
+    /// 聚合特殊点标记（max/min/avg/median/sum/first/last/value）
+    record chart-mark-point {
+        /// 稳定 id
+        id: option<string>,
+        /// max|min|avg|median|sum|first|last|value
+        kind: string,
+        /// 聚合字段（缺省 = 编码 y 字段）
+        field: option<string>,
+        /// 限定系列（color encoding 字段值）
+        series: option<string>,
+        /// kind=value 时的数值（y 坐标）
+        value: option<f64>,
+        /// kind=value 时的 x 数值坐标
+        x: option<f64>,
+        /// kind=value 时的 x 类目名
+        category: option<string>,
+        /// 符号：pin|circle|diamond（缺省 pin）
+        symbol: option<string>,
+        /// 标记色
+        color: option<string>,
+        /// 符号尺寸
+        size: option<f64>,
+        /// 标签配置
+        label: option<chart-mark-label>,
+    }
+
+    /// 聚合特殊线标记（max/min/avg/median/sum/first/last/value）
+    record chart-mark-line {
+        /// 稳定 id
+        id: option<string>,
+        /// max|min|avg|median|sum|first|last|value
+        kind: string,
+        /// 聚合字段（缺省按轴取 x/y 字段）
+        field: option<string>,
+        /// 限定系列
+        series: option<string>,
+        /// kind=value 时的数值
+        value: option<f64>,
+        /// 线所在轴：x|y（缺省 y）
+        axis: option<string>,
+        /// 线色
+        color: option<string>,
+        /// 虚线节律
+        dash: option<list<f64>>,
+        /// 线宽
+        stroke-width: option<f64>,
+        /// 起点圆点
+        start-dot: option<bool>,
+        /// 终点箭头
+        end-arrow: option<bool>,
+        /// 标签位置：start|end|top|bottom|left|right
+        label-position: option<string>,
+        /// 标签配置
+        label: option<chart-mark-label>,
+    }
+
+    /// dataZoom 滑块轴
+    enum data-zoom-axis {
+        x,
+        y,
+    }
+
+    /// dataZoom 滑块配置
+    record data-zoom-config {
+        /// 轴
+        axis: data-zoom-axis,
+        /// 是否显示（缺省 true）
+        show: option<bool>,
+        /// 初始窗口起点（0..1）
+        start: option<f64>,
+        /// 初始窗口终点（0..1）
+        end: option<f64>,
+        /// 滑块厚度（px）
+        size: option<f64>,
+        /// 缩略预览（缺省 true）
+        mini-chart: option<bool>,
+        /// 选中区/把手强调色
+        color: option<string>,
+        /// 轨道底色
+        background: option<string>,
     }
 
     /// 网格样式(v5 标注/布局面;虚线节律走 theme.grid-dash)
@@ -369,11 +715,87 @@ interface chart-renderer {
         y: option<bool>,
     }
 
+    // ---- v6 headless parts / transition / tooltip / zoom ----
+
+    enum transition-kind {
+        none,
+        update,
+        morph,
+    }
+
+    enum match-kind {
+        key,
+        index,
+    }
+
+    record transition-config {
+        kind: transition-kind,
+        duration-ms: option<u32>,
+        easing: option<string>,
+        stagger-ms: option<f64>,
+        match: option<match-kind>,
+    }
+
+    enum tooltip-trigger {
+        none,
+        item,
+        axis,
+    }
+
+    record tooltip-row-template {
+        label: option<string>,
+        value: option<string>,
+        format: option<string>,
+    }
+
+    record tooltip-config {
+        trigger: tooltip-trigger,
+        title: option<string>,
+        rows: list<tooltip-row-template>,
+        value-format: option<string>,
+        share: bool,
+        path: option<string>,
+    }
+
+    record zoom-config {
+        enabled: bool,
+        x: option<bool>,
+        y: option<bool>,
+        pinch: option<bool>,
+        pan: option<bool>,
+        min-span: option<f64>,
+        reset-on-double-click: option<bool>,
+    }
+
+    record legend-style {
+        show: option<bool>,
+        position: option<string>,
+        /// 最大行数(top/bottom 横向图例换行上限)
+        max-rows: option<u32>,
+        /// 点击图例是否切换系列显隐(缺省 true)
+        click-toggle: option<bool>,
+    }
+
+    record part-toggle {
+        show: bool,
+    }
+
+    record chart-parts {
+        axis-x: option<axis-style>,
+        axis-y: option<axis-style>,
+        grid: option<grid-style>,
+        legend: option<legend-style>,
+        title: option<part-toggle>,
+        annotations: option<part-toggle>,
+    }
+
     // ---- 有状态会话 ----
 
     resource chart {
         constructor(spec: chart-spec, theme: option<theme>);
         update-data: func(data: list<u8>, format: string) -> result<_, string>;
+        /// v6:原地更新 spec(保留数据/交互态;transition 配置可触发换图过渡)
+        update-spec: func(spec: chart-spec) -> result<_, string>;
         resize: func(width: f64, height: f64);
         set-state: func(state: interaction-state);
         set-theme: func(theme: theme);

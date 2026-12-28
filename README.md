@@ -32,6 +32,10 @@ Backend-agnostic Rust visualization library that outputs Canvas 2D instruction s
 | Sankey | `Mark::Sankey` | Flow diagram with Bézier ribbons |
 | Chord | `Mark::Chord` | Circular relationship diagram |
 | Contour | `Mark::Contour` | Isoline contour map (marching squares) |
+| Treemap | `Mark::Treemap` | Squarified hierarchy treemap |
+| Calendar | `Mark::Calendar` | Calendar heatmap |
+| Parallel | `Mark::Parallel` | Parallel coordinates |
+| Network | `Mark::Network` | Force/circular network graph |
 
 ## Quick Start
 
@@ -77,7 +81,7 @@ cargo run --bin demo-scatter -- \
 | Crate | Description |
 |-------|-------------|
 | [deneb-core](crates/deneb-core) | Data types, drawing instructions, scales, parsers, downsampling, interaction |
-| [deneb-component](crates/deneb-component) | Chart types (15 types), layout engine, theme system, shared rendering helpers |
+| [deneb-component](crates/deneb-component) | Chart types (19 types), layout engine, theme system, shared rendering helpers |
 | [deneb-wit](crates/deneb-wit) | WASI integration layer, WIT type conversion, lib_mode API |
 | [deneb-wit-wasm](crates/deneb-wit-wasm) | WASI Component Model export (wit-bindgen 0.57) |
 | [deneb-demo](crates/deneb-demo) | Desktop demo (tiny-skia + wasmtime host + winit window) |

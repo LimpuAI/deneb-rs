@@ -3,7 +3,7 @@
 //! 解析 CSV 格式的数据为 DataTable，支持自定义分隔符、注释行、引号字段和转义。
 //! 包含自动类型推断功能。
 
-use crate::data::{DataTable, Column, FieldValue, DataType};
+use crate::data::{Column, DataTable, DataType, FieldValue};
 use crate::error::{CoreError, DataFormat};
 
 /// 解析 CSV 字符串为 DataTable
@@ -172,7 +172,8 @@ fn infer_type(values: &[String]) -> DataType {
         return DataType::Nominal;
     }
 
-    let mut type_votes: std::collections::HashMap<DataType, usize> = std::collections::HashMap::new();
+    let mut type_votes: std::collections::HashMap<DataType, usize> =
+        std::collections::HashMap::new();
 
     for value in values {
         let trimmed = value.trim();
@@ -211,7 +212,10 @@ fn infer_type(values: &[String]) -> DataType {
 /// 检测单个值的数据类型
 fn detect_value_type(value: &str) -> DataType {
     // 检查布尔值
-    if matches!(value.to_lowercase().as_str(), "true" | "false" | "yes" | "no") {
+    if matches!(
+        value.to_lowercase().as_str(),
+        "true" | "false" | "yes" | "no"
+    ) {
         return DataType::Nominal; // 布尔值归为 Nominal
     }
 
@@ -259,18 +263,18 @@ fn parse_field_value(value: &str, data_type: &DataType) -> FieldValue {
     }
 
     match data_type {
-        DataType::Quantitative => {
-            trimmed
-                .parse::<f64>()
-                .map(FieldValue::Numeric)
-                .unwrap_or(FieldValue::Text(trimmed.to_string()))
-        }
+        DataType::Quantitative => trimmed
+            .parse::<f64>()
+            .map(FieldValue::Numeric)
+            .unwrap_or(FieldValue::Text(trimmed.to_string())),
         DataType::Temporal => {
             // 尝试解析时间戳
             if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
                 FieldValue::Timestamp(dt.timestamp() as f64)
             } else if let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-                FieldValue::Timestamp(date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp() as f64)
+                FieldValue::Timestamp(
+                    date.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp() as f64
+                )
             } else {
                 FieldValue::Text(trimmed.to_string())
             }
@@ -331,8 +335,14 @@ mod tests {
         assert_eq!(table.row_count(), 2);
 
         let name_col = table.get_column("name").unwrap();
-        assert_eq!(name_col.get(0), Some(&FieldValue::Text("hello, world".to_string())));
-        assert_eq!(name_col.get(1), Some(&FieldValue::Text("test \"quoted\"".to_string())));
+        assert_eq!(
+            name_col.get(0),
+            Some(&FieldValue::Text("hello, world".to_string()))
+        );
+        assert_eq!(
+            name_col.get(1),
+            Some(&FieldValue::Text("test \"quoted\"".to_string()))
+        );
     }
 
     #[test]

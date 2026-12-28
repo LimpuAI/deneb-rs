@@ -8,12 +8,12 @@ wasmtime::component::bindgen!({
     world: "deneb-viz",
 });
 
-use exports::deneb::viz::data_parser::{DataTable as BgDataTable, FieldValue as BgFieldValue};
+use echodawn::canvas::draw::Paint as BgPaint;
 use exports::deneb::viz::chart_renderer::{
     ChartSpec as BgChartSpec, DrawCmd as BgDrawCmd, HitRegion as BgHitRegion,
-    Layer as BgLayer, RenderResult as BgRenderResult, InteractionState as BgInteractionState,
+    InteractionState as BgInteractionState, Layer as BgLayer, RenderResult as BgRenderResult,
 };
-use echodawn::canvas::draw::Paint as BgPaint;
+use exports::deneb::viz::data_parser::{DataTable as BgDataTable, FieldValue as BgFieldValue};
 use limpuai::data::types::DataTable as LimpuDataTable;
 
 /// WASM 组件加载或调用错误
@@ -46,7 +46,10 @@ struct WasiState {
 
 impl wasmtime_wasi::WasiView for WasiState {
     fn ctx(&mut self) -> wasmtime_wasi::WasiCtxView<'_> {
-        wasmtime_wasi::WasiCtxView { ctx: &mut self.ctx, table: &mut self.table }
+        wasmtime_wasi::WasiCtxView {
+            ctx: &mut self.ctx,
+            table: &mut self.table,
+        }
     }
 }
 
@@ -84,10 +87,13 @@ pub struct WasmHost {
 impl WasmHost {
     /// 从 .wasm 文件加载并实例化（无 Arrow/Parquet 解析器）
     pub fn from_file(wasm_path: &str) -> Result<Self, WasmHostError> {
-        Self::from_file_with_parsers(wasm_path, ParserPaths {
-            arrow: None,
-            parquet: None,
-        })
+        Self::from_file_with_parsers(
+            wasm_path,
+            ParserPaths {
+                arrow: None,
+                parquet: None,
+            },
+        )
     }
 
     /// 从 .wasm 文件加载并实例化，可选提供解析器组件
@@ -95,42 +101,51 @@ impl WasmHost {
         viz_wasm_path: &str,
         parser_paths: ParserPaths,
     ) -> Result<Self, WasmHostError> {
-        let engine = wasmtime::Engine::new(
-            wasmtime::Config::new().wasm_component_model(true),
-        ).map_err(|e| WasmHostError::Engine(e.to_string()))?;
+        let engine = wasmtime::Engine::new(wasmtime::Config::new().wasm_component_model(true))
+            .map_err(|e| WasmHostError::Engine(e.to_string()))?;
 
-        let viz_component = wasmtime::component::Component::from_file(
-            &engine, viz_wasm_path,
-        ).map_err(|e| WasmHostError::ComponentLoad(e.to_string()))?;
+        let viz_component = wasmtime::component::Component::from_file(&engine, viz_wasm_path)
+            .map_err(|e| WasmHostError::ComponentLoad(e.to_string()))?;
 
         let mut linker = wasmtime::component::Linker::<WasiState>::new(&engine);
 
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
             .map_err(|e| WasmHostError::Instantiate(format!("WASI linker: {}", e)))?;
 
-        let wasi_ctx = wasmtime_wasi::WasiCtx::builder()
-            .inherit_stdio()
-            .build();
+        let wasi_ctx = wasmtime_wasi::WasiCtx::builder().inherit_stdio().build();
 
-        let mut store = wasmtime::Store::new(&engine, WasiState {
-            ctx: wasi_ctx,
-            table: wasmtime::component::ResourceTable::new(),
-        });
+        let mut store = wasmtime::Store::new(
+            &engine,
+            WasiState {
+                ctx: wasi_ctx,
+                table: wasmtime::component::ResourceTable::new(),
+            },
+        );
 
         match parser_paths.arrow {
             Some(ref path) => {
-                let func = Self::load_parser_func(&engine, &mut store, &mut linker, path, "limpuai:data/arrow-parser")?;
-                linker.instance("limpuai:data/arrow-parser")
+                let func = Self::load_parser_func(
+                    &engine,
+                    &mut store,
+                    &mut linker,
+                    path,
+                    "limpuai:data/arrow-parser",
+                )?;
+                linker
+                    .instance("limpuai:data/arrow-parser")
                     .map_err(|e| WasmHostError::Instantiate(format!("arrow instance: {}", e)))?
-                    .func_wrap("parse",
+                    .func_wrap(
+                        "parse",
                         move |mut store: wasmtime::StoreContextMut<'_, WasiState>,
                               (data,): (Vec<u8>,)| {
-                            let typed_fn = func.typed::<(Vec<u8>,), (Result<LimpuDataTable, String>,)>(&mut store)
+                            let typed_fn = func
+                                .typed::<(Vec<u8>,), (Result<LimpuDataTable, String>,)>(&mut store)
                                 .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
-                            let result = typed_fn.call(&mut store, (data,))
+                            let result = typed_fn
+                                .call(&mut store, (data,))
                                 .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
                             Ok(result)
-                        }
+                        },
                     )
                     .map_err(|e| WasmHostError::Instantiate(format!("arrow func: {}", e)))?;
             }
@@ -141,18 +156,28 @@ impl WasmHost {
 
         match parser_paths.parquet {
             Some(ref path) => {
-                let func = Self::load_parser_func(&engine, &mut store, &mut linker, path, "limpuai:data/parquet-parser")?;
-                linker.instance("limpuai:data/parquet-parser")
+                let func = Self::load_parser_func(
+                    &engine,
+                    &mut store,
+                    &mut linker,
+                    path,
+                    "limpuai:data/parquet-parser",
+                )?;
+                linker
+                    .instance("limpuai:data/parquet-parser")
                     .map_err(|e| WasmHostError::Instantiate(format!("parquet instance: {}", e)))?
-                    .func_wrap("parse",
+                    .func_wrap(
+                        "parse",
                         move |mut store: wasmtime::StoreContextMut<'_, WasiState>,
                               (data,): (Vec<u8>,)| {
-                            let typed_fn = func.typed::<(Vec<u8>,), (Result<LimpuDataTable, String>,)>(&mut store)
+                            let typed_fn = func
+                                .typed::<(Vec<u8>,), (Result<LimpuDataTable, String>,)>(&mut store)
                                 .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
-                            let result = typed_fn.call(&mut store, (data,))
+                            let result = typed_fn
+                                .call(&mut store, (data,))
                                 .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
                             Ok(result)
-                        }
+                        },
                     )
                     .map_err(|e| WasmHostError::Instantiate(format!("parquet func: {}", e)))?;
             }
@@ -164,7 +189,11 @@ impl WasmHost {
         let bindings = DenebViz::instantiate(&mut store, &viz_component, &linker)
             .map_err(|e| WasmHostError::Instantiate(format!("Instantiate: {}", e)))?;
 
-        Ok(Self { engine, store, bindings })
+        Ok(Self {
+            engine,
+            store,
+            bindings,
+        })
     }
 
     /// 加载解析器组件，实例化并返回其 parse 导出函数
@@ -177,14 +206,22 @@ impl WasmHost {
     ) -> Result<wasmtime::component::Func, WasmHostError> {
         let component = wasmtime::component::Component::from_file(engine, wasm_path)
             .map_err(|e| WasmHostError::ComponentLoad(format!("{}: {}", instance_name, e)))?;
-        let root = linker.instantiate(&mut *store, &component)
-            .map_err(|e| WasmHostError::Instantiate(format!("{} instantiate: {}", instance_name, e)))?;
-        let instance_idx = root.get_export_index(&mut *store, None, instance_name)
-            .ok_or_else(|| WasmHostError::Instantiate(format!("nested instance '{}' not found", instance_name)))?;
-        let func_idx = root.get_export_index(&mut *store, Some(&instance_idx), "parse")
-            .ok_or_else(|| WasmHostError::Instantiate(format!("{}: export 'parse' not found", instance_name)))?;
-        root.get_func(&mut *store, &func_idx)
-            .ok_or_else(|| WasmHostError::Instantiate(format!("{}: 'parse' is not a function", instance_name)))
+        let root = linker.instantiate(&mut *store, &component).map_err(|e| {
+            WasmHostError::Instantiate(format!("{} instantiate: {}", instance_name, e))
+        })?;
+        let instance_idx = root
+            .get_export_index(&mut *store, None, instance_name)
+            .ok_or_else(|| {
+                WasmHostError::Instantiate(format!("nested instance '{}' not found", instance_name))
+            })?;
+        let func_idx = root
+            .get_export_index(&mut *store, Some(&instance_idx), "parse")
+            .ok_or_else(|| {
+                WasmHostError::Instantiate(format!("{}: export 'parse' not found", instance_name))
+            })?;
+        root.get_func(&mut *store, &func_idx).ok_or_else(|| {
+            WasmHostError::Instantiate(format!("{}: 'parse' is not a function", instance_name))
+        })
     }
 
     /// 注册 stub 解析器（未提供 .wasm 时使用）
@@ -194,14 +231,15 @@ impl WasmHost {
         label: &str,
     ) -> Result<(), WasmHostError> {
         let msg = format!("{} parser not available (no .wasm provided)", label);
-        linker.instance(instance_name)
+        linker
+            .instance(instance_name)
             .map_err(|e| WasmHostError::Instantiate(format!("{} stub: {}", label, e)))?
-            .func_wrap("parse",
-                move |_: wasmtime::StoreContextMut<'_, WasiState>,
-                      (_data,): (Vec<u8>,)| {
+            .func_wrap(
+                "parse",
+                move |_: wasmtime::StoreContextMut<'_, WasiState>, (_data,): (Vec<u8>,)| {
                     let r: Result<LimpuDataTable, String> = Err(msg.clone());
                     Ok((r,))
-                }
+                },
             )
             .map_err(|e| WasmHostError::Instantiate(format!("{} stub func: {}", label, e)))?;
         Ok(())
@@ -209,7 +247,8 @@ impl WasmHost {
 
     /// 调用组件的 parse-csv 函数
     pub fn parse_csv(&mut self, data: &[u8]) -> Result<WitDataTable, WasmHostError> {
-        let result = self.bindings
+        let result = self
+            .bindings
             .deneb_viz_data_parser()
             .call_parse_csv(&mut self.store, data)
             .map_err(|e: wasmtime::Error| WasmHostError::Call(e.to_string()))?
@@ -220,7 +259,8 @@ impl WasmHost {
 
     /// 调用组件的 parse-json 函数
     pub fn parse_json(&mut self, data: &[u8]) -> Result<WitDataTable, WasmHostError> {
-        let result = self.bindings
+        let result = self
+            .bindings
             .deneb_viz_data_parser()
             .call_parse_json(&mut self.store, data)
             .map_err(|e: wasmtime::Error| WasmHostError::Call(e.to_string()))?
@@ -231,7 +271,8 @@ impl WasmHost {
 
     /// 调用组件的 parse-arrow 函数
     pub fn parse_arrow(&mut self, data: &[u8]) -> Result<WitDataTable, WasmHostError> {
-        let result = self.bindings
+        let result = self
+            .bindings
             .deneb_viz_data_parser()
             .call_parse_arrow(&mut self.store, data)
             .map_err(|e: wasmtime::Error| WasmHostError::Call(e.to_string()))?
@@ -242,7 +283,8 @@ impl WasmHost {
 
     /// 调用组件的 parse-parquet 函数
     pub fn parse_parquet(&mut self, data: &[u8]) -> Result<WitDataTable, WasmHostError> {
-        let result = self.bindings
+        let result = self
+            .bindings
             .deneb_viz_data_parser()
             .call_parse_parquet(&mut self.store, data)
             .map_err(|e: wasmtime::Error| WasmHostError::Call(e.to_string()))?
@@ -252,7 +294,10 @@ impl WasmHost {
     }
 
     /// 创建图表会话 resource(v2)— 返回 ResourceAny 句柄,方法经 chart() 包装调用
-    pub fn create_chart(&mut self, spec: &WitChartSpec) -> Result<wasmtime::component::ResourceAny, WasmHostError> {
+    pub fn create_chart(
+        &mut self,
+        spec: &WitChartSpec,
+    ) -> Result<wasmtime::component::ResourceAny, WasmHostError> {
         let bg_spec = wit_to_bg_chart_spec(spec);
         self.bindings
             .deneb_viz_chart_renderer()
@@ -306,8 +351,13 @@ impl WasmHost {
             .map_err(|e: wasmtime::Error| WasmHostError::Call(format!("hit-regions: {}", e)))?;
         let _ = chart.resource_drop(&mut self.store);
         Ok(deneb_wit::lib_mode::hit_test(
-            &regions.into_iter().map(bg_to_wit_hit_region).collect::<Vec<_>>(),
-            x, y, tolerance,
+            &regions
+                .into_iter()
+                .map(bg_to_wit_hit_region)
+                .collect::<Vec<_>>(),
+            x,
+            y,
+            tolerance,
         ))
     }
 
@@ -321,13 +371,19 @@ impl WasmHost {
 
 fn bg_to_wit_data_table(t: BgDataTable) -> WitDataTable {
     WitDataTable {
-        columns: t.columns.into_iter().map(|c| WitSchemaField {
-            name: c.name,
-            data_type: c.data_type,
-        }).collect(),
-        rows: t.rows.into_iter().map(|row: Vec<BgFieldValue>| {
-            row.into_iter().map(bg_to_wit_field_value).collect()
-        }).collect(),
+        columns: t
+            .columns
+            .into_iter()
+            .map(|c| WitSchemaField {
+                name: c.name,
+                data_type: c.data_type,
+            })
+            .collect(),
+        rows: t
+            .rows
+            .into_iter()
+            .map(|row: Vec<BgFieldValue>| row.into_iter().map(bg_to_wit_field_value).collect())
+            .collect(),
     }
 }
 
@@ -344,6 +400,7 @@ fn bg_to_wit_field_value(v: BgFieldValue) -> WitFieldValue {
 fn bg_to_wit_render_result(r: BgRenderResult) -> WitRenderResult {
     WitRenderResult {
         layers: r.layers.into_iter().map(bg_to_wit_layer).collect(),
+        part_regions: Vec::new(),
     }
 }
 
@@ -361,8 +418,18 @@ fn bg_to_wit_paint(p: Option<BgPaint>) -> Option<WitPaint> {
     p.map(|p| match p {
         BgPaint::Solid(c) => WitPaint::Solid(c),
         BgPaint::Gradient(g) => WitPaint::Gradient(WitLinearGradient {
-            x0: g.x0, y0: g.y0, x1: g.x1, y1: g.y1,
-            stops: g.stops.into_iter().map(|s| WitGradientStop { pos: s.pos, color: s.color }).collect(),
+            x0: g.x0,
+            y0: g.y0,
+            x1: g.x1,
+            y1: g.y1,
+            stops: g
+                .stops
+                .into_iter()
+                .map(|s| WitGradientStop {
+                    pos: s.pos,
+                    color: s.color,
+                })
+                .collect(),
         }),
     })
 }
@@ -390,7 +457,12 @@ fn bg_to_wit_draw_cmd(c: BgDrawCmd) -> WitDrawCmd {
             rotation: s.rotation,
         }),
         text_content: c.text_content,
-        font: c.font.map(|f| WitFontDesc { family: f.family, weight: f.weight, italic: f.italic, features: f.features }),
+        font: c.font.map(|f| WitFontDesc {
+            family: f.family,
+            weight: f.weight,
+            italic: f.italic,
+            features: f.features,
+        }),
         group_depth: c.group_depth,
         id: None,
         anims: Vec::new(), // demo 渲染不消费 Tier 2(宿主 echodawn 侧消费)
@@ -408,12 +480,19 @@ fn bg_to_wit_hit_region(r: BgHitRegion) -> WitHitRegion {
         bounds_h: r.bounds_h,
         datum: r.datum.into_iter().map(bg_to_wit_field_value).collect(),
         hover: None,
+        ..Default::default()
     }
 }
 
 #[allow(dead_code)]
 fn wit_to_bg_interaction(s: &WitInteractionState) -> BgInteractionState {
-    BgInteractionState { hovered: s.hovered, selected: s.selected.clone() }
+    BgInteractionState {
+        hovered: s.hovered,
+        selected: s.selected.clone(),
+        viewport: None,
+        hidden_series: Vec::new(),
+        focused_series: None,
+    }
 }
 
 // ——— WitXxx → bindgen 生成类型 ———
@@ -443,37 +522,46 @@ fn wit_to_bg_chart_spec(spec: &WitChartSpec) -> BgChartSpec {
             }
         }),
         // v5 样式面
-        series_style: spec.series_style.iter().map(|s| cr::SeriesStyle {
-            field_value: s.field_value.clone(),
-            color: s.color.clone(),
-            stroke_width: s.stroke_width,
-            dash: s.dash.clone(),
-            pattern: s.pattern.map(|p| match p {
-                deneb_wit::WitFillPattern::Solid => cr::FillPattern::Solid,
-                deneb_wit::WitFillPattern::Hatch => cr::FillPattern::Hatch,
-            }),
-            fill_opacity: s.fill_opacity,
-            pattern_cap: s.pattern_cap,
-            point: s.point,
-            pattern_color: s.pattern_color.clone(),
-            pattern_spacing: s.pattern_spacing,
-        }).collect(),
-        reference_lines: spec.reference_lines.iter().map(|rl| cr::ReferenceLine {
-            axis: match rl.axis {
-                deneb_wit::WitReferenceAxis::X => cr::ReferenceAxis::X,
-                deneb_wit::WitReferenceAxis::Y => cr::ReferenceAxis::Y,
-            },
-            value: match rl.value {
-                deneb_wit::WitReferenceValue::Number(n) => cr::ReferenceValue::Number(n),
-                deneb_wit::WitReferenceValue::Now => cr::ReferenceValue::Now,
-            },
-            style: match rl.style {
-                deneb_wit::WitReferenceLineStyle::Dashed => cr::ReferenceLineStyle::Dashed,
-                deneb_wit::WitReferenceLineStyle::Solid => cr::ReferenceLineStyle::Solid,
-            },
-            color: rl.color.clone(),
-            label: rl.label.clone(),
-        }).collect(),
+        series_style: spec
+            .series_style
+            .iter()
+            .map(|s| cr::SeriesStyle {
+                field_value: s.field_value.clone(),
+                color: s.color.clone(),
+                stroke_width: s.stroke_width,
+                dash: s.dash.clone(),
+                pattern: s.pattern.map(|p| match p {
+                    deneb_wit::WitFillPattern::Solid => cr::FillPattern::Solid,
+                    deneb_wit::WitFillPattern::Hatch => cr::FillPattern::Hatch,
+                }),
+                fill_opacity: s.fill_opacity,
+                pattern_cap: s.pattern_cap,
+                point: s.point,
+                pattern_color: s.pattern_color.clone(),
+                pattern_spacing: s.pattern_spacing,
+                fill_gradient: None,
+            })
+            .collect(),
+        reference_lines: spec
+            .reference_lines
+            .iter()
+            .map(|rl| cr::ReferenceLine {
+                axis: match rl.axis {
+                    deneb_wit::WitReferenceAxis::X => cr::ReferenceAxis::X,
+                    deneb_wit::WitReferenceAxis::Y => cr::ReferenceAxis::Y,
+                },
+                value: match rl.value {
+                    deneb_wit::WitReferenceValue::Number(n) => cr::ReferenceValue::Number(n),
+                    deneb_wit::WitReferenceValue::Now => cr::ReferenceValue::Now,
+                },
+                style: match rl.style {
+                    deneb_wit::WitReferenceLineStyle::Dashed => cr::ReferenceLineStyle::Dashed,
+                    deneb_wit::WitReferenceLineStyle::Solid => cr::ReferenceLineStyle::Solid,
+                },
+                color: rl.color.clone(),
+                label: rl.label.clone(),
+            })
+            .collect(),
         axis_config: spec.axis_config.as_ref().map(|cfg| cr::AxisConfig {
             x: cfg.x.as_ref().map(|s| cr::AxisStyle {
                 show: s.show,
@@ -491,6 +579,10 @@ fn wit_to_bg_chart_spec(spec: &WitChartSpec) -> BgChartSpec {
                 band_padding: s.band_padding,
                 values: s.values.clone(),
                 group_padding: s.group_padding,
+                tick_count: s.tick_count,
+                label_rotate: s.label_rotate,
+                time_format: s.time_format.clone(),
+                unit: s.unit.clone(),
             }),
             y: cfg.y.as_ref().map(|s| cr::AxisStyle {
                 show: s.show,
@@ -508,6 +600,10 @@ fn wit_to_bg_chart_spec(spec: &WitChartSpec) -> BgChartSpec {
                 band_padding: s.band_padding,
                 values: s.values.clone(),
                 group_padding: s.group_padding,
+                tick_count: s.tick_count,
+                label_rotate: s.label_rotate,
+                time_format: s.time_format.clone(),
+                unit: s.unit.clone(),
             }),
             // v5 grid 面(show=false 全隐网格线;x/y 每轴声明恒胜全局;虚线节律走 theme.grid-dash)
             grid: cfg.grid.as_ref().map(|g| cr::GridStyle {
@@ -526,9 +622,12 @@ fn wit_to_bg_chart_spec(spec: &WitChartSpec) -> BgChartSpec {
             only: vl.only.clone(),
         }),
         bar_radius: spec.bar_radius,
-        margin: spec
-            .margin
-            .map(|(top, right, bottom, left)| cr::Margin { top, right, bottom, left }),
+        margin: spec.margin.map(|(top, right, bottom, left)| cr::Margin {
+            top,
+            right,
+            bottom,
+            left,
+        }),
         legend: spec.legend,
         font_size: spec.font_size,
         live: spec.live,
@@ -542,7 +641,26 @@ fn wit_to_bg_chart_spec(spec: &WitChartSpec) -> BgChartSpec {
             deneb_wit::WitBarMode::Stack => cr::BarMode::Stack,
             deneb_wit::WitBarMode::Group => cr::BarMode::Group,
         }),
+        key_field: spec.key_field.clone(),
+        dimensions: spec.dimensions.clone(),
+        network_layout: spec.network_layout.clone(),
+        parts: None,
+        transition: None,
+        tooltip: None,
+        zoom: None,
+        preset: spec.preset.clone(),
+        layers: Vec::new(),
+        annotations: Vec::new(),
+        color_scale: None,
+        label_rules: Vec::new(),
+        conditions: Vec::new(),
+        viewport: None,
+        hovered: None,
+        selected: Vec::new(),
+        hidden_series: Vec::new(),
+        focused_series: None,
+        mark_points: Vec::new(),
+        mark_lines: Vec::new(),
+        data_zoom: Vec::new(),
     }
 }
-
-

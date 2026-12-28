@@ -95,8 +95,11 @@ pub fn gaussian_kde(data: &[f64], n_points: usize) -> Option<Vec<(f64, f64)>> {
     let result: Vec<(f64, f64)> = (0..n_points)
         .map(|i| {
             let x = x_lo + step * i as f64;
-            let density: f64 =
-                data.iter().map(|&xi| gaussian_kernel(x, xi, h)).sum::<f64>() * norm_factor;
+            let density: f64 = data
+                .iter()
+                .map(|&xi| gaussian_kernel(x, xi, h))
+                .sum::<f64>()
+                * norm_factor;
             (x, density)
         })
         .collect();
@@ -203,11 +206,14 @@ mod tests {
         // The area under the density curve should be ≈ 1.0
         let data: Vec<f64> = (0..50).map(|i| i as f64 * 0.1).collect();
         let result = gaussian_kde(&data, 200).unwrap();
-        let area: f64 = result.windows(2).map(|w| {
-            let dx = w[1].0 - w[0].0;
-            let avg_y = (w[0].1 + w[1].1) / 2.0;
-            dx * avg_y
-        }).sum();
+        let area: f64 = result
+            .windows(2)
+            .map(|w| {
+                let dx = w[1].0 - w[0].0;
+                let avg_y = (w[0].1 + w[1].1) / 2.0;
+                dx * avg_y
+            })
+            .sum();
         assert!(
             (area - 1.0).abs() < 0.05,
             "Area under KDE should be ≈ 1.0, got {area}"

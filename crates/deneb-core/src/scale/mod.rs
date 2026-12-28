@@ -331,9 +331,7 @@ impl OrdinalScale {
             0.0
         };
 
-        let range_values: Vec<f64> = (0..n)
-            .map(|i| range.0 + i as f64 * step)
-            .collect();
+        let range_values: Vec<f64> = (0..n).map(|i| range.0 + i as f64 * step).collect();
 
         Self {
             values,
@@ -398,10 +396,7 @@ impl Scale for OrdinalScale {
             }
         }
 
-        self.values
-            .get(closest_index)
-            .cloned()
-            .unwrap_or_default()
+        self.values.get(closest_index).cloned().unwrap_or_default()
     }
 
     fn domain(&self) -> (f64, f64) {
@@ -451,10 +446,7 @@ impl BandScale {
     }
 
     /// 从数据范围和像素范围创建
-    pub fn from_domain_and_range(
-        values: Vec<String>,
-        range: (f64, f64),
-    ) -> Self {
+    pub fn from_domain_and_range(values: Vec<String>, range: (f64, f64)) -> Self {
         Self::new(values, range.0, range.1, 0.1)
     }
 

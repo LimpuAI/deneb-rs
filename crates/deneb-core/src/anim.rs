@@ -240,7 +240,12 @@ pub trait MarkAnim {
     /// 状态过渡:hover/选中/置灰插值(state_t ∈ [0,1])。
     ///
     /// 约定:按 `DrawCmd::id` 关联命中区;无 id 的指令(系列级路径等)不参与。
-    fn apply_state(cmds: &mut Vec<DrawCmd>, state: &InteractionState, state_t: f64, anim: &ChartAnim);
+    fn apply_state(
+        cmds: &mut Vec<DrawCmd>,
+        state: &InteractionState,
+        state_t: f64,
+        anim: &ChartAnim,
+    );
 }
 
 /// 对 FillStyle 应用 hover 提亮(纯色直变换;渐变逐 stop — 提亮语义保持)
@@ -280,7 +285,12 @@ mod tests {
 
     #[test]
     fn test_easing_bounds() {
-        for e in [Easing::Linear, Easing::CubicIn, Easing::CubicOut, Easing::CubicInOut] {
+        for e in [
+            Easing::Linear,
+            Easing::CubicIn,
+            Easing::CubicOut,
+            Easing::CubicInOut,
+        ] {
             assert!((e.apply(0.0) - 0.0).abs() < 1e-9);
             assert!((e.apply(1.0) - 1.0).abs() < 1e-9);
             assert!((e.apply(-1.0) - 0.0).abs() < 1e-9);
@@ -335,7 +345,10 @@ mod tests {
         assert_eq!(anim.static_fade(0.3), 1.0);
         assert!(anim.title_fade(0.3) < 1.0);
         // disable → 一切按最终态渲染
-        let d = ChartAnim { disable: true, ..ChartAnim::steady() };
+        let d = ChartAnim {
+            disable: true,
+            ..ChartAnim::steady()
+        };
         assert_eq!(d.title_fade(0.0), 1.0);
         assert_eq!(d.title_slide(0.0), 1.0);
     }

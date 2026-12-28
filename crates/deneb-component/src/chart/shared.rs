@@ -7,6 +7,46 @@ use crate::layout::{effective_margin, LayoutResult, Orientation, PlotArea};
 use crate::spec::{ChartSpec, ReferenceAxis, ReferenceLineStyle, ReferenceValue};
 use crate::theme::Theme;
 use deneb_core::*;
+use std::collections::{HashMap, HashSet};
+
+/// 类别轴值文本（Text/Numeric/Timestamp/Bool 共用;Timestamp 按日期归档）。
+///
+/// 数据解析器把 ISO 日期字符串推断为 `FieldValue::Timestamp`；类别型图表
+/// （bar/candlestick 等）必须与布局轴、视口过滤共用同一套类别文本，避免
+/// `as_text()` 对时间戳返回 None 造成类目丢失或标签变成行号。
+pub(crate) fn category_text(value: &FieldValue) -> Option<String> {
+    category_text_with_pattern(value, None)
+}
+
+/// 带时间格式模板的类别文本（`timeFormat` 面）；其余类型同 [`category_text`]。
+pub(crate) fn category_text_with_pattern(
+    value: &FieldValue,
+    time_pattern: Option<&str>,
+) -> Option<String> {
+    match value {
+        FieldValue::Text(s) => Some(s.clone()),
+        FieldValue::Numeric(n) => Some(if n.fract() == 0.0 && n.abs() < 1e15 {
+            format!("{}", *n as i64)
+        } else {
+            format!("{n}")
+        }),
+        FieldValue::Timestamp(ts) => Some(crate::layout::format_timestamp_pattern(
+            *ts,
+            time_pattern.unwrap_or("%Y-%m-%d"),
+        )),
+        FieldValue::Bool(b) => Some(b.to_string()),
+        FieldValue::Null => None,
+    }
+}
+
+/// 类别带 X 轴 mark（bar/candlestick）：Temporal 列也走离散类目刻度与
+/// 视口切片，避免时间刻度与 BandScale 图形位置失配。
+pub(crate) fn categorical_x_mark(mark: &crate::spec::Mark) -> bool {
+    matches!(
+        mark,
+        crate::spec::Mark::Bar | crate::spec::Mark::Candlestick
+    )
+}
 
 /// 轴刻度字号解析单点（v5 per-chart font-size）：`spec.font_size` 覆盖
 /// 优先，缺省主题 tick 档。轴/标签字号消费点一律经此取值。
@@ -20,7 +60,7 @@ pub fn axis_tick_font_size<T: Theme>(spec: &ChartSpec, theme: &T) -> f64 {
 /// 声明空串 = 隐藏标题（数据字段名如 schema 键 "v" 不再入画——旋转 90°
 /// 的短字段名在轴带内读作孤立碎片字形）；声明非空 = 覆盖文本；
 /// 未声明 = 既有行为。返回 None = 不渲染标题。
-fn axis_title_text<'a>(
+pub(crate) fn axis_title_text<'a>(
     declared: Option<&str>,
     field_title: Option<&'a str>,
     field_name: &'a str,
@@ -207,7 +247,7 @@ pub fn render_cartesian_grid_and_axes<T: Theme>(
         }
 
         // Axis line + tick labels(show=false 只隐轴件,grid 保留 — ECharts splitLine 语义)
-        if x_axis.show {
+        if x_axis.show && crate::scene::axis_x_visible(spec) {
             let top = x_axis.orientation == Orientation::Top;
             axis_commands.push(DrawCmd::Path {
                 segments: vec![
@@ -233,14 +273,18 @@ pub fn render_cartesian_grid_and_axes<T: Theme>(
                     } else {
                         (x_axis.position + tick_size + 2.0, TextBaseline::Top)
                     };
+                    let mut label_style = TextStyle::new()
+                        .with_font_size(tick_font)
+                        .with_font_family(theme.font_family())
+                        .with_fill(FillStyle::Color(theme.foreground_color().to_string()));
+                    if let Some(rot) = x_axis.label_rotate {
+                        label_style = label_style.with_rotation(rot);
+                    }
                     axis_commands.push(DrawCmd::Text {
                         x: pos,
                         y,
                         content: label.clone(),
-                        style: TextStyle::new()
-                            .with_font_size(tick_font)
-                            .with_font_family(theme.font_family())
-                            .with_fill(FillStyle::Color(theme.foreground_color().to_string())),
+                        style: label_style,
                         anchor: TextAnchor::Middle,
                         baseline,
                     });
@@ -267,7 +311,7 @@ pub fn render_cartesian_grid_and_axes<T: Theme>(
         }
 
         // Axis line + tick labels(show=false 只隐轴件,grid 保留)
-        if y_axis.show {
+        if y_axis.show && crate::scene::axis_y_visible(spec) {
             let right = y_axis.orientation == Orientation::Right;
             axis_commands.push(DrawCmd::Path {
                 segments: vec![
@@ -336,7 +380,7 @@ pub fn render_axes<T: Theme>(
 
     // X axis
     if let Some(x_axis) = &layout.x_axis {
-        if x_axis.show {
+        if x_axis.show && crate::scene::axis_x_visible(spec) {
             let top = x_axis.orientation == Orientation::Top;
             // Axis line
             output.add_command(DrawCmd::Path {
@@ -373,10 +417,13 @@ pub fn render_axes<T: Theme>(
                 });
 
                 // Tick label
-                let text_style = TextStyle::new()
+                let mut text_style = TextStyle::new()
                     .with_font_size(tick_font)
                     .with_font_family(theme.font_family())
                     .with_fill(FillStyle::Color(theme.foreground_color().to_string()));
+                if let Some(rot) = x_axis.label_rotate {
+                    text_style = text_style.with_rotation(rot);
+                }
 
                 let (label_y, baseline) = if top {
                     (x_axis.position - tick_size - 5.0, TextBaseline::Bottom)
@@ -432,7 +479,7 @@ pub fn render_axes<T: Theme>(
 
     // Y axis
     if let Some(y_axis) = &layout.y_axis {
-        if y_axis.show {
+        if y_axis.show && crate::scene::axis_y_visible(spec) {
             let right = y_axis.orientation == Orientation::Right;
             // Axis line
             output.add_command(DrawCmd::Path {
@@ -469,10 +516,13 @@ pub fn render_axes<T: Theme>(
                 });
 
                 // Tick label
-                let text_style = TextStyle::new()
+                let mut text_style = TextStyle::new()
                     .with_font_size(tick_font)
                     .with_font_family(theme.font_family())
                     .with_fill(FillStyle::Color(theme.foreground_color().to_string()));
+                if let Some(rot) = y_axis.label_rotate {
+                    text_style = text_style.with_rotation(rot);
+                }
 
                 let (label_x, anchor) = if right {
                     (y_axis.position + tick_size + 5.0, TextAnchor::Start)
@@ -560,7 +610,7 @@ pub fn render_title<T: Theme>(theme: &T, title: &str, plot_area: &PlotArea) -> R
     output
 }
 
-/// 多系列图例层(T26)— 色块 + 标签横排,绘制区上方右侧(label 字号档)。
+/// 多系列图例层 — 色块 + 标签横排,绘制区上方右侧(label 字号档)。
 ///
 /// 显隐判定在调用方(`ChartSpec::legend_visible`:v5 legend 面 None = ≥2
 /// 系列自动 / Some(true) 恒显 / Some(false) 恒隐);条目宽度按
@@ -573,47 +623,146 @@ pub fn render_legend<T: Theme>(
     colors: &[String],
     plot_area: &PlotArea,
 ) -> RenderOutput {
-    let mut output = RenderOutput::new();
     if labels.is_empty() || labels.len() != colors.len() {
+        return RenderOutput::new();
+    }
+    let entries: Vec<(String, String, bool)> = labels
+        .iter()
+        .cloned()
+        .zip(colors.iter().cloned())
+        .map(|(label, color)| (label, color, false))
+        .collect();
+    render_legend_entries(spec, theme, &entries, plot_area)
+}
+
+/// 带隐藏态图例绘制：`entries` 为 `(label, color, dimmed)`。
+///
+/// 隐藏系列仍保留条目（色块与文字同时衰减到低透明），点击后可恢复。
+pub fn render_legend_entries<T: Theme>(
+    spec: &ChartSpec,
+    theme: &T,
+    entries: &[(String, String, bool)],
+    plot_area: &PlotArea,
+) -> RenderOutput {
+    let mut output = RenderOutput::new();
+    if entries.is_empty() {
         return output;
     }
     let fs = axis_label_font_size(spec, theme);
     let swatch = 10.0;
     let gap = 6.0;
     let item_gap = 14.0;
-    // 从右缘向左排布(与标题共存时互不侵占 — 标题居中,图例贴右)
-    let mut x = plot_area.x + plot_area.width;
-    let y = plot_area.y - 10.0;
-    for (label, color) in labels.iter().zip(colors.iter()).rev() {
-        let label_w = label.chars().count() as f64 * fs * 0.6;
-        let item_w = swatch + gap + label_w;
-        x -= item_w;
-        if x < plot_area.x {
-            break; // 空间耗尽,丢弃更早的条目
+    let position = spec
+        .parts
+        .as_ref()
+        .and_then(|p| p.legend.as_ref())
+        .and_then(|l| l.position.as_deref())
+        .unwrap_or("top");
+    let max_rows = spec
+        .parts
+        .as_ref()
+        .and_then(|p| p.legend.as_ref())
+        .and_then(|l| l.max_rows)
+        .unwrap_or(1)
+        .clamp(1, 6) as usize;
+    let push_item =
+        |output: &mut RenderOutput, x: f64, cy: f64, label: &str, color: &str, dimmed: bool| {
+            let swatch_color = if dimmed {
+                deneb_core::with_alpha(color, 0.32)
+            } else {
+                color.to_string()
+            };
+            let text_color = if dimmed {
+                deneb_core::with_alpha(theme.foreground_color(), 0.38)
+            } else {
+                theme.foreground_color().to_string()
+            };
+            output.add_command(DrawCmd::Rect {
+                x,
+                y: cy - swatch / 2.0,
+                width: swatch,
+                height: swatch,
+                fill: Some(FillStyle::Color(swatch_color)),
+                stroke: None,
+                corner_radius: Some(2.0),
+                corner_radii: None,
+                id: None,
+            });
+            output.add_command(DrawCmd::Text {
+                x: x + swatch + gap,
+                y: cy,
+                content: label.to_string(),
+                style: TextStyle::new()
+                    .with_font_size(fs)
+                    .with_font_family(theme.font_family())
+                    .with_fill(FillStyle::Color(text_color)),
+                anchor: TextAnchor::Start,
+                baseline: TextBaseline::Middle,
+            });
+        };
+    match position {
+        "left" | "right" => {
+            let left = position == "left";
+            let x = if left {
+                (plot_area.x - 46.0).max(4.0)
+            } else {
+                plot_area.x + plot_area.width + 10.0
+            };
+            let mut y = plot_area.y + fs + 2.0;
+            for (label, color, dimmed) in entries {
+                if y > plot_area.y + plot_area.height {
+                    break;
+                }
+                let label_w = label.chars().count() as f64 * fs * 0.6;
+                if x + swatch + gap + label_w > spec.width - 4.0 {
+                    break;
+                }
+                push_item(&mut output, x, y, label, color, *dimmed);
+                y += fs + 8.0;
+            }
         }
-        output.add_command(DrawCmd::Rect {
-            x,
-            y: y - swatch,
-            width: swatch,
-            height: swatch,
-            fill: Some(FillStyle::Color(color.clone())),
-            stroke: None,
-            corner_radius: Some(2.0),
-            corner_radii: None,
-            id: None,
-        });
-        output.add_command(DrawCmd::Text {
-            x: x + swatch + gap,
-            y: y - swatch / 2.0,
-            content: label.clone(),
-            style: TextStyle::new()
-                .with_font_size(fs)
-                .with_font_family(theme.font_family())
-                .with_fill(FillStyle::Color(theme.foreground_color().to_string())),
-            anchor: TextAnchor::Start,
-            baseline: TextBaseline::Middle,
-        });
-        x -= item_gap;
+        "bottom" => {
+            let row_h = fs + 8.0;
+            let mut row = 0usize;
+            let mut y = (plot_area.y + plot_area.height + 28.0).min(spec.height - 4.0);
+            let mut x = plot_area.x;
+            for (label, color, dimmed) in entries {
+                let label_w = label.chars().count() as f64 * fs * 0.6;
+                let item_w = swatch + gap + label_w;
+                if x + item_w > plot_area.x + plot_area.width {
+                    row += 1;
+                    if row >= max_rows {
+                        break;
+                    }
+                    y += row_h;
+                    x = plot_area.x;
+                }
+                push_item(&mut output, x, y, label, color, *dimmed);
+                x += item_w + item_gap;
+            }
+        }
+        _ => {
+            // top：从右缘向左排布；max_rows > 1 时向上换行
+            let row_h = fs + 8.0;
+            let mut row = 0usize;
+            let mut x = plot_area.x + plot_area.width;
+            let mut y = plot_area.y - 10.0;
+            for (label, color, dimmed) in entries.iter().rev() {
+                let label_w = label.chars().count() as f64 * fs * 0.6;
+                let item_w = swatch + gap + label_w;
+                if x - item_w < plot_area.x {
+                    row += 1;
+                    if row >= max_rows {
+                        break;
+                    }
+                    y -= row_h;
+                    x = plot_area.x + plot_area.width;
+                }
+                x -= item_w;
+                push_item(&mut output, x, y, label, color, *dimmed);
+                x -= item_gap;
+            }
+        }
     }
     output
 }
@@ -765,37 +914,134 @@ pub fn render_value_labels<T: Theme>(
     let fs = config
         .font_size
         .unwrap_or_else(|| axis_tick_font_size(spec, theme));
-    let accent = config
+    let base_accent = config
         .color
         .clone()
         .unwrap_or_else(|| theme.foreground_color().to_string());
-    // 气泡内边距覆盖（None = 字号派生档）；尺寸失控防线：
-    // 声明值钳到 [0, fs]（单位错档/超界声明不放大底板）。
     let pad = config
         .padding
         .map(|p| p.clamp(0.0, fs))
         .unwrap_or_else(|| (fs * 0.35).max(3.0));
     let line_h = fs * 1.3;
-    // 文字墨色单点 —— 背景全透明时反色语义退化(alpha 0 = 隐形),
-    // 改取气泡底色的对比墨;不透明背景保持主题背景色。
-    let bubble_ink =
+    let bubble_ink_for = |bubble_color: &str| -> String {
         if deneb_core::color::is_fully_transparent(&theme.background_color().to_string()) {
-            deneb_core::color::contrast_ink(&accent)
+            deneb_core::color::contrast_ink(bubble_color)
         } else {
             theme.background_color().to_string()
-        };
+        }
+    };
 
-    for anchor in anchors {
+    fn op_matches(left: f64, op: Option<&str>, threshold: f64) -> bool {
+        match op.unwrap_or("gt") {
+            "gte" => left >= threshold,
+            "lt" => left < threshold,
+            "lte" => left <= threshold,
+            "eq" => (left - threshold).abs() < 1e-9,
+            "ne" => (left - threshold).abs() >= 1e-9,
+            _ => left > threshold,
+        }
+    }
+
+    fn rule_indices(rule: &crate::spec::LabelRule, anchors: &[ValueLabelAnchor]) -> HashSet<usize> {
+        let mut out = HashSet::new();
+        match rule.mode.as_str() {
+            "all" => out.extend(0..anchors.len()),
+            "series" => {
+                if let Some(field) = rule.field.as_deref() {
+                    for (i, a) in anchors.iter().enumerate() {
+                        if a.series.as_deref() == Some(field) {
+                            out.insert(i);
+                        }
+                    }
+                }
+            }
+            "top" => {
+                let n = rule.count.unwrap_or(1).max(1) as usize;
+                let mut idx: Vec<usize> = (0..anchors.len()).collect();
+                idx.sort_by(|a, b| {
+                    anchors[*b]
+                        .value
+                        .partial_cmp(&anchors[*a].value)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+                out.extend(idx.into_iter().take(n));
+            }
+            "condition" => {
+                let threshold = rule.threshold.unwrap_or(0.0);
+                for (i, a) in anchors.iter().enumerate() {
+                    if op_matches(a.value, rule.operator.as_deref(), threshold) {
+                        out.insert(i);
+                    }
+                }
+            }
+            mode @ ("first" | "last" | "min" | "max") => {
+                let mut groups: HashMap<Option<String>, Vec<usize>> = HashMap::new();
+                for (i, a) in anchors.iter().enumerate() {
+                    groups.entry(a.series.clone()).or_default().push(i);
+                }
+                for indices in groups.values() {
+                    let chosen = match mode {
+                        "first" => indices.first().copied(),
+                        "last" => indices.last().copied(),
+                        "min" => indices.iter().copied().min_by(|a, b| {
+                            anchors[*a]
+                                .value
+                                .partial_cmp(&anchors[*b].value)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        }),
+                        _ => indices.iter().copied().max_by(|a, b| {
+                            anchors[*a]
+                                .value
+                                .partial_cmp(&anchors[*b].value)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        }),
+                    };
+                    if let Some(i) = chosen {
+                        out.insert(i);
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    let rule_sets: Vec<(usize, HashSet<usize>)> = spec
+        .label_rules
+        .iter()
+        .enumerate()
+        .map(|(ri, rule)| (ri, rule_indices(rule, anchors)))
+        .collect();
+
+    for (anchor_idx, anchor) in anchors.iter().enumerate() {
         if !anchor.value.is_finite() {
             continue;
         }
-        // 单系列标注选择——`only` 声明时只标注匹配系列（精确键）。
         if let Some(only) = &config.only {
             if anchor.series.as_deref() != Some(only.as_str()) {
                 continue;
             }
         }
-        let text = match &config.format {
+        let matched_rule = if spec.label_rules.is_empty() {
+            None
+        } else {
+            match rule_sets
+                .iter()
+                .find(|(_, set)| set.contains(&anchor_idx))
+                .and_then(|(ri, _)| spec.label_rules.get(*ri))
+            {
+                Some(rule) => Some(rule),
+                None => continue,
+            }
+        };
+
+        let accent = matched_rule
+            .and_then(|r| r.color.clone())
+            .unwrap_or_else(|| base_accent.clone());
+        let fmt = matched_rule
+            .and_then(|r| r.format.as_deref())
+            .or(config.format.as_deref());
+        let text = match fmt {
             Some(fmt) => fmt.replace(
                 "{}",
                 &crate::layout::TickCalculator::format_number(anchor.value),
@@ -804,9 +1050,9 @@ pub fn render_value_labels<T: Theme>(
         };
         let text_w = text.chars().count() as f64 * fs * 0.6;
         let text_h = line_h;
-
-        // 域内钳制:横向不越 plot 区(文字估宽 ≥ plot 宽时兜底居中,
-        // clamp min>max panic 防线)
+        let position = matched_rule
+            .and_then(|r| r.position.as_deref())
+            .unwrap_or("above");
         let clamp_cx = |anchor_x: f64, half_w: f64| -> f64 {
             let lo = plot_area.x + half_w;
             let hi = plot_area.x + plot_area.width - half_w;
@@ -817,51 +1063,84 @@ pub fn render_value_labels<T: Theme>(
             }
         };
 
+        let (tx, ty, anchor_align, baseline) = match position {
+            "below" | "inside" => (
+                clamp_cx(anchor.x, text_w / 2.0),
+                (anchor.y + 4.0 + text_h).min(plot_area.y + plot_area.height - 2.0),
+                TextAnchor::Middle,
+                TextBaseline::Bottom,
+            ),
+            "right" => (
+                (anchor.x + 6.0).min(plot_area.x + plot_area.width - text_w),
+                (anchor.y + text_h * 0.35)
+                    .clamp(plot_area.y + fs, plot_area.y + plot_area.height - 2.0),
+                TextAnchor::Start,
+                TextBaseline::Middle,
+            ),
+            "left" => (
+                (anchor.x - 6.0 - text_w).max(plot_area.x),
+                (anchor.y + text_h * 0.35)
+                    .clamp(plot_area.y + fs, plot_area.y + plot_area.height - 2.0),
+                TextAnchor::Start,
+                TextBaseline::Middle,
+            ),
+            _ => (
+                clamp_cx(anchor.x, text_w / 2.0),
+                (anchor.y - 4.0).max(plot_area.y + text_h + 2.0),
+                TextAnchor::Middle,
+                TextBaseline::Bottom,
+            ),
+        };
+
         if config.bubble {
-            // 底板尺寸 = 文本估宽 + padding×2,绘图区宽度封顶
+            let bubble_ink = bubble_ink_for(&accent);
             let bw = (text_w + pad * 2.0).min(plot_area.width);
             let bh = text_h + pad * 2.0;
-            let cx = clamp_cx(anchor.x, bw / 2.0);
-            // 胶囊底缘 = 锚点上方 4px;整体越顶时下压回绘图区(底缘钳)
-            let bottom = (anchor.y - 4.0).max(plot_area.y + bh + 2.0);
+            let cx = if matches!(position, "right" | "left") {
+                (tx + bw / 2.0).clamp(
+                    plot_area.x + bw / 2.0,
+                    plot_area.x + plot_area.width - bw / 2.0,
+                )
+            } else {
+                clamp_cx(anchor.x, bw / 2.0)
+            };
+            let bottom = match position {
+                "below" | "inside" => (ty + pad).min(plot_area.y + plot_area.height - 2.0),
+                _ => (anchor.y - 4.0).max(plot_area.y + bh + 2.0),
+            };
             output.add_command(DrawCmd::Rect {
                 x: cx - bw / 2.0,
                 y: bottom - bh,
                 width: bw,
                 height: bh,
-                fill: Some(FillStyle::Color(accent.clone())),
+                fill: Some(FillStyle::Color(accent)),
                 stroke: None,
                 corner_radius: Some(bh / 2.0),
                 corner_radii: None,
-                id: None, // 非交互件:不携带命令身份
+                id: None,
             });
             output.add_command(DrawCmd::Text {
                 x: cx,
-                // 文字在胶囊内视觉居中：基线 = 中心 + 0.35×字号（baseline
-                // Bottom 的常规居中近似）
                 y: bottom - bh / 2.0 + fs * 0.35,
                 content: text,
                 style: TextStyle::new()
                     .with_font_size(fs)
                     .with_font_family(theme.font_family())
-                    .with_fill(FillStyle::Color(bubble_ink.clone())),
+                    .with_fill(FillStyle::Color(bubble_ink)),
                 anchor: TextAnchor::Middle,
                 baseline: TextBaseline::Bottom,
             });
         } else {
-            let half_w = text_w / 2.0;
-            let cx = clamp_cx(anchor.x, half_w);
-            let cy = (anchor.y - 4.0).max(plot_area.y + text_h + 2.0);
             output.add_command(DrawCmd::Text {
-                x: cx,
-                y: cy,
+                x: tx,
+                y: ty,
                 content: text,
                 style: TextStyle::new()
                     .with_font_size(fs)
                     .with_font_family(theme.font_family())
-                    .with_fill(FillStyle::Color(accent.clone())),
-                anchor: TextAnchor::Middle,
-                baseline: TextBaseline::Bottom,
+                    .with_fill(FillStyle::Color(accent)),
+                anchor: anchor_align,
+                baseline,
             });
         }
     }
@@ -874,7 +1153,6 @@ mod tests {
     use super::*;
     use crate::spec::{Encoding, Field, Mark};
     use crate::theme::{DefaultTheme, ThemeRecord, ThemeRecordTheme};
-    
 
     /// 单锚 value-labels 渲染(气泡开启;返回 (rect, text) 语义指令)
     fn render_one(

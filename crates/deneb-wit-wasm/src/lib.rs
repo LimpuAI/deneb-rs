@@ -8,7 +8,7 @@
 //! Arrow/Parquet 解析通过导入 limpuai:data 解析器组件实现委托。
 
 wit_bindgen::generate!({
-    world: "deneb:viz/deneb-viz@5.0.0",
+    world: "deneb:viz/deneb-viz@6.0.0",
     path: "../deneb-wit/wit",
     generate_all,
 });
@@ -26,30 +26,22 @@ use convert::*;
 struct DenebVizComponent;
 
 impl DataParserGuest for DenebVizComponent {
-    fn parse_csv(
-        data: Vec<u8>,
-    ) -> Result<exports::deneb::viz::data_parser::DataTable, String> {
+    fn parse_csv(data: Vec<u8>) -> Result<exports::deneb::viz::data_parser::DataTable, String> {
         let wit = lib_mode::parse_data(&data, "csv")?;
         Ok(wit_data_table_to_bindgen(wit))
     }
 
-    fn parse_json(
-        data: Vec<u8>,
-    ) -> Result<exports::deneb::viz::data_parser::DataTable, String> {
+    fn parse_json(data: Vec<u8>) -> Result<exports::deneb::viz::data_parser::DataTable, String> {
         let wit = lib_mode::parse_data(&data, "json")?;
         Ok(wit_data_table_to_bindgen(wit))
     }
 
-    fn parse_arrow(
-        data: Vec<u8>,
-    ) -> Result<exports::deneb::viz::data_parser::DataTable, String> {
+    fn parse_arrow(data: Vec<u8>) -> Result<exports::deneb::viz::data_parser::DataTable, String> {
         let dt = limpuai::data::arrow_parser::parse(&data)?;
         Ok(limpuai_dt_to_bindgen(dt))
     }
 
-    fn parse_parquet(
-        data: Vec<u8>,
-    ) -> Result<exports::deneb::viz::data_parser::DataTable, String> {
+    fn parse_parquet(data: Vec<u8>) -> Result<exports::deneb::viz::data_parser::DataTable, String> {
         let dt = limpuai::data::parquet_parser::parse(&data)?;
         Ok(limpuai_dt_to_bindgen(dt))
     }
@@ -73,7 +65,9 @@ impl GuestChart for ChartResource {
         let wit_spec = bindgen_to_wit_chart_spec(spec);
         let wit_theme = theme.map(bindgen_to_wit_theme);
         match ChartSession::new(wit_spec, wit_theme) {
-            Ok(session) => Self { session: std::cell::RefCell::new(session) },
+            Ok(session) => Self {
+                session: std::cell::RefCell::new(session),
+            },
             Err(e) => {
                 // constructor 无错误通道:以最小会话降级,后续 update-data 前 render 报错
                 let fallback = WitChartSpec {
@@ -102,9 +96,12 @@ impl GuestChart for ChartResource {
                     live: None,
                     interpolate: None,
                     bar_mode: None,
+                    ..Default::default()
                 };
                 match ChartSession::new(fallback, None) {
-                    Ok(session) => Self { session: std::cell::RefCell::new(session) },
+                    Ok(session) => Self {
+                        session: std::cell::RefCell::new(session),
+                    },
                     Err(_) => panic!("chart constructor failed: {}", e),
                 }
             }
@@ -136,20 +133,26 @@ impl GuestChart for ChartResource {
     }
 
     fn set_state(&self, state: exports::deneb::viz::chart_renderer::InteractionState) {
-        self.session.borrow_mut().set_state(WitInteractionState {
-            hovered: state.hovered,
-            selected: state.selected,
-        });
+        self.session
+            .borrow_mut()
+            .set_state(bindgen_to_wit_chart_renderer_state(state));
+    }
+
+    fn update_spec(
+        &self,
+        spec: exports::deneb::viz::chart_renderer::ChartSpec,
+    ) -> Result<(), String> {
+        let wit_spec = bindgen_to_wit_chart_spec(spec);
+        self.session.borrow_mut().update_spec(wit_spec)
     }
 
     fn set_theme(&self, theme: exports::deneb::viz::chart_renderer::Theme) {
-        self.session.borrow_mut().set_theme(bindgen_to_wit_theme(theme));
+        self.session
+            .borrow_mut()
+            .set_theme(bindgen_to_wit_theme(theme));
     }
 
-    fn render(
-        &self,
-        t: f64,
-    ) -> Result<exports::deneb::viz::chart_renderer::RenderResult, String> {
+    fn render(&self, t: f64) -> Result<exports::deneb::viz::chart_renderer::RenderResult, String> {
         let wit = self.session.borrow_mut().render(t)?;
         Ok(wit_render_result_to_bindgen(wit))
     }

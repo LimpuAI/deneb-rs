@@ -90,19 +90,19 @@ pub trait Theme: Clone {
     /// 主题名称
     fn name(&self) -> &str;
 
-    /// 获取系列颜色（按 slot 索引）
-    fn series_color(&self, slot: usize) -> &str;
+    /// 获取系列颜色（按 slot 索引；超出调色板长度由主题实现自适应扩展）
+    fn series_color(&self, slot: usize) -> String;
 
     /// 获取调色板（返回 n 个颜色）
     fn palette(&self, n: usize) -> Vec<String> {
-        (0..n).map(|i| self.series_color(i).to_string()).collect()
+        (0..n).map(|i| self.series_color(i)).collect()
     }
 
-    /// 语义涨跌色对(T27:烛台/瀑布 bull-bear 去硬编码)。
+    /// 语义涨跌色对(烛台/瀑布 bull-bear 去硬编码)。
     ///
     /// 槽位约定(与宿主 chart_theme_from_tokens 派生序一致):
     /// slot 2 = success(涨)/ slot 4 = error(跌);series_color 内部
-    /// 取模循环,短调色板主题自动回退(双色区分始终保留)
+    /// 超出锚点长度时由主题自适应生成尾色（不回绕，双色区分始终保留）
     fn semantic_up_down(&self) -> (String, String) {
         (
             self.series_color(2).to_string(),
@@ -110,7 +110,7 @@ pub trait Theme: Clone {
         )
     }
 
-    /// 发散色标三锚点(T27:热图 colorbar 去硬编码)— 低/error →
+    /// 发散色标三锚点(热图 colorbar 去硬编码)— 低/error →
     /// 中/background → 高/success,保持"低冷高暖"的发散语义
     fn diverging_anchors(&self) -> (String, String, String) {
         (
@@ -218,8 +218,8 @@ pub struct DefaultTheme;
 impl DefaultTheme {
     /// Category10 颜色方案
     const PALETTE: [&'static str; 10] = [
-        "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
-        "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
+        "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
+        "#bcbd22", "#17becf",
     ];
 }
 
@@ -228,8 +228,11 @@ impl Theme for DefaultTheme {
         "Default"
     }
 
-    fn series_color(&self, slot: usize) -> &str {
-        Self::PALETTE[slot % Self::PALETTE.len()]
+    fn series_color(&self, slot: usize) -> String {
+        deneb_core::adaptive_palette(&Self::PALETTE, slot + 1)
+            .into_iter()
+            .nth(slot)
+            .unwrap_or_else(|| "#1f77b4".to_string())
     }
 
     fn background_color(&self) -> &str {
@@ -296,8 +299,8 @@ pub struct DarkTheme;
 impl DarkTheme {
     /// Tableau10 颜色方案（深色背景下更醒目）
     const PALETTE: [&'static str; 10] = [
-        "#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f",
-        "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac",
+        "#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7",
+        "#9c755f", "#bab0ac",
     ];
 }
 
@@ -306,8 +309,11 @@ impl Theme for DarkTheme {
         "Dark"
     }
 
-    fn series_color(&self, slot: usize) -> &str {
-        Self::PALETTE[slot % Self::PALETTE.len()]
+    fn series_color(&self, slot: usize) -> String {
+        deneb_core::adaptive_palette(&Self::PALETTE, slot + 1)
+            .into_iter()
+            .nth(slot)
+            .unwrap_or_else(|| "#1f77b4".to_string())
     }
 
     fn background_color(&self) -> &str {
@@ -373,8 +379,8 @@ pub struct ForestTheme;
 
 impl ForestTheme {
     const PALETTE: [&'static str; 10] = [
-        "#2d5a27", "#3a6b34", "#4a7c3f", "#1e4d2b", "#5a3a27",
-        "#3a6b34", "#8bc34a", "#689f38", "#558b2f", "#33691e",
+        "#2d5a27", "#3a6b34", "#4a7c3f", "#1e4d2b", "#5a3a27", "#3a6b34", "#8bc34a", "#689f38",
+        "#558b2f", "#33691e",
     ];
 }
 
@@ -383,8 +389,11 @@ impl Theme for ForestTheme {
         "Forest"
     }
 
-    fn series_color(&self, slot: usize) -> &str {
-        Self::PALETTE[slot % Self::PALETTE.len()]
+    fn series_color(&self, slot: usize) -> String {
+        deneb_core::adaptive_palette(&Self::PALETTE, slot + 1)
+            .into_iter()
+            .nth(slot)
+            .unwrap_or_else(|| "#1f77b4".to_string())
     }
 
     fn background_color(&self) -> &str {
@@ -450,8 +459,8 @@ pub struct NordicTheme;
 
 impl NordicTheme {
     const PALETTE: [&'static str; 10] = [
-        "#5b8db8", "#7ba3c7", "#a3c4d9", "#d4a0a0", "#8fb3c9",
-        "#6a9fc4", "#93b8d4", "#c4908f", "#7baec2", "#a8c5d8",
+        "#5b8db8", "#7ba3c7", "#a3c4d9", "#d4a0a0", "#8fb3c9", "#6a9fc4", "#93b8d4", "#c4908f",
+        "#7baec2", "#a8c5d8",
     ];
 }
 
@@ -460,8 +469,11 @@ impl Theme for NordicTheme {
         "Nordic"
     }
 
-    fn series_color(&self, slot: usize) -> &str {
-        Self::PALETTE[slot % Self::PALETTE.len()]
+    fn series_color(&self, slot: usize) -> String {
+        deneb_core::adaptive_palette(&Self::PALETTE, slot + 1)
+            .into_iter()
+            .nth(slot)
+            .unwrap_or_else(|| "#1f77b4".to_string())
     }
 
     fn background_color(&self) -> &str {
@@ -545,8 +557,11 @@ impl Theme for CappuccinoTheme {
         "Cappuccino"
     }
 
-    fn series_color(&self, slot: usize) -> &str {
-        Self::PALETTE[slot % Self::PALETTE.len()]
+    fn series_color(&self, slot: usize) -> String {
+        deneb_core::adaptive_palette(&Self::PALETTE, slot + 1)
+            .into_iter()
+            .nth(slot)
+            .unwrap_or_else(|| "#1f77b4".to_string())
     }
 
     fn background_color(&self) -> &str {
@@ -611,7 +626,7 @@ impl Theme for CappuccinoTheme {
 /// 与内置主题不同,ThemeRecord 携带值而非静态定义,支持 set-theme 运行时更新。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeRecord {
-    /// 系列调色板(循环取用)
+    /// 系列调色板锚点（超出后按 OKLCH 感知自适应扩展）
     pub palette: Vec<String>,
     /// 背景色
     pub background: String,
@@ -684,17 +699,39 @@ impl Default for ThemeRecord {
 #[derive(Clone, Debug)]
 pub struct ThemeRecordTheme {
     record: ThemeRecord,
+    base_palette: Vec<String>,
+    palette_cache: std::cell::RefCell<Vec<String>>,
 }
 
 impl ThemeRecordTheme {
-    /// 从记录构造
+    /// 从记录构造（记录里的 palette 作为锚点，超出长度自适应生成）
     pub fn new(record: ThemeRecord) -> Self {
-        Self { record }
+        let base_palette = record.palette.clone();
+        let palette_cache = std::cell::RefCell::new(base_palette.clone());
+        Self {
+            record,
+            base_palette,
+            palette_cache,
+        }
     }
 
     /// 借用内部记录
     pub fn record(&self) -> &ThemeRecord {
         &self.record
+    }
+
+    fn palette_with_count(&self, count: usize) -> Vec<String> {
+        if self.base_palette.is_empty() {
+            return vec!["#1f77b4".to_string(); count];
+        }
+        let cached = self.palette_cache.borrow();
+        if count <= cached.len() {
+            return cached[..count].to_vec();
+        }
+        drop(cached);
+        let expanded = deneb_core::adaptive_palette(&self.base_palette, count);
+        *self.palette_cache.borrow_mut() = expanded.clone();
+        expanded
     }
 }
 
@@ -703,11 +740,24 @@ impl Theme for ThemeRecordTheme {
         "Record"
     }
 
-    fn series_color(&self, slot: usize) -> &str {
-        if self.record.palette.is_empty() {
-            return "#1f77b4";
+    fn series_color(&self, slot: usize) -> String {
+        if self.base_palette.is_empty() {
+            return "#1f77b4".to_string();
         }
-        &self.record.palette[slot % self.record.palette.len()]
+        {
+            let cached = self.palette_cache.borrow();
+            if slot < cached.len() {
+                return cached[slot].clone();
+            }
+        }
+        self.palette_with_count(slot + 1)
+            .into_iter()
+            .nth(slot)
+            .unwrap_or_else(|| "#1f77b4".to_string())
+    }
+
+    fn palette(&self, n: usize) -> Vec<String> {
+        self.palette_with_count(n)
     }
 
     fn background_color(&self) -> &str {
@@ -825,8 +875,14 @@ mod tests {
     #[test]
     fn test_default_theme_strokes() {
         let theme = DefaultTheme;
-        assert_eq!(theme.grid_stroke(), StrokeStyle::Color("#e0e0e0".to_string()));
-        assert_eq!(theme.axis_stroke(), StrokeStyle::Color("#333333".to_string()));
+        assert_eq!(
+            theme.grid_stroke(),
+            StrokeStyle::Color("#e0e0e0".to_string())
+        );
+        assert_eq!(
+            theme.axis_stroke(),
+            StrokeStyle::Color("#333333".to_string())
+        );
         assert_eq!(theme.default_stroke_width(), 1.0);
     }
 
@@ -851,10 +907,21 @@ mod tests {
         assert_eq!(palette5[3], "#d62728");
         assert_eq!(palette5[4], "#9467bd");
 
-        // 请求超过 10 个颜色，应该循环
+        // 请求超过 10 个颜色，超出部分自适应生成且不回绕
         let palette15 = theme.palette(15);
         assert_eq!(palette15.len(), 15);
-        assert_eq!(palette15[0], palette15[10]); // 第 11 个颜色应该和第 1 个相同
+        assert_eq!(
+            &palette15[..10],
+            &[
+                "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2",
+                "#7f7f7f", "#bcbd22", "#17becf",
+            ]
+        );
+        let mut uniq = palette15.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 15, "超出锚点后应生成互异颜色: {palette15:?}");
+        assert_ne!(palette15[10], palette15[0]);
     }
 
     #[test]
@@ -867,8 +934,14 @@ mod tests {
     #[test]
     fn test_dark_theme_strokes() {
         let theme = DarkTheme;
-        assert_eq!(theme.grid_stroke(), StrokeStyle::Color("#45475a".to_string()));
-        assert_eq!(theme.axis_stroke(), StrokeStyle::Color("#cdd6f4".to_string()));
+        assert_eq!(
+            theme.grid_stroke(),
+            StrokeStyle::Color("#45475a".to_string())
+        );
+        assert_eq!(
+            theme.axis_stroke(),
+            StrokeStyle::Color("#cdd6f4".to_string())
+        );
     }
 
     #[test]
@@ -904,9 +977,13 @@ mod tests {
         let theme = DefaultTheme;
         let palette = theme.palette(25);
         assert_eq!(palette.len(), 25);
-        // 验证循环
-        assert_eq!(palette[0], palette[10]);
-        assert_eq!(palette[1], palette[11]);
+        // 超出锚点后自适应扩展，不回绕复用
+        assert_ne!(palette[0], palette[10]);
+        assert_ne!(palette[1], palette[11]);
+        let mut uniq = palette.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 25);
     }
 
     // --- 新增测试：name, series_color, font_size, grid_color, axis_color, title_color ---
@@ -928,9 +1005,11 @@ mod tests {
         let theme = DefaultTheme;
         assert_eq!(theme.series_color(0), "#1f77b4");
         assert_eq!(theme.series_color(1), "#ff7f0e");
-        // 循环
-        assert_eq!(theme.series_color(10), "#1f77b4");
-        assert_eq!(theme.series_color(11), "#ff7f0e");
+        // 超出锚点后自适应扩展（不回绕）
+        let c10 = theme.series_color(10);
+        assert_ne!(c10, "#1f77b4");
+        assert_ne!(c10, theme.series_color(9));
+        assert_ne!(theme.series_color(11), "#ff7f0e");
     }
 
     #[test]
@@ -938,8 +1017,8 @@ mod tests {
         let theme = DarkTheme;
         assert_eq!(theme.series_color(0), "#4e79a7");
         assert_eq!(theme.series_color(1), "#f28e2b");
-        // 循环
-        assert_eq!(theme.series_color(10), "#4e79a7");
+        // 超出锚点后自适应扩展（不回绕）
+        assert_ne!(theme.series_color(10), "#4e79a7");
     }
 
     #[test]
@@ -1121,7 +1200,10 @@ mod tests {
             NordicTheme.name(),
             CappuccinoTheme.name(),
         ];
-        assert_eq!(names, vec!["Default", "Dark", "Forest", "Nordic", "Cappuccino"]);
+        assert_eq!(
+            names,
+            vec!["Default", "Dark", "Forest", "Nordic", "Cappuccino"]
+        );
     }
 
     // ---- v5:ThemeRecord grid_dash 注入 ----
@@ -1146,5 +1228,29 @@ mod tests {
         record.grid_dash = Some(vec![6.0, 4.0]);
         let dashed = ThemeRecordTheme::new(record);
         assert_eq!(dashed.grid_dash(), Some(vec![6.0, 4.0]));
+    }
+
+    #[test]
+    fn test_theme_record_extends_declared_palette_without_cycle() {
+        let record = ThemeRecord {
+            palette: vec![
+                "#1C1C1A".to_string(),
+                "#4A4944".to_string(),
+                "#8F8E88".to_string(),
+            ],
+            ..Default::default()
+        };
+        let theme = ThemeRecordTheme::new(record);
+        let colors = theme.palette(5);
+        assert_eq!(colors[..3], ["#1C1C1A", "#4A4944", "#8F8E88"]);
+        assert_ne!(colors[3], colors[0]);
+        assert_ne!(colors[4], colors[1]);
+        let mut uniq = colors.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 5);
+        assert_eq!(theme.record().palette.len(), 3, "原始锚点记录不被扩展覆写");
+        // 前缀稳定：请求 4 个与请求 5 个的前 4 项一致
+        assert_eq!(theme.palette(4), colors[..4]);
     }
 }

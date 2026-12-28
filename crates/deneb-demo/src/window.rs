@@ -66,9 +66,7 @@ impl DemoApp {
                     NonZeroU32::new(surface_h).unwrap(),
                 );
 
-                let mut buffer = surface
-                    .buffer_mut()
-                    .expect("Failed to get surface buffer");
+                let mut buffer = surface.buffer_mut().expect("Failed to get surface buffer");
 
                 // 按 scale_factor 放大像素：每个逻辑像素映射到 scale_factor×scale_factor 物理像素
                 let pw = self.pixmap.width();

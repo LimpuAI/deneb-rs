@@ -2,11 +2,11 @@
 //!
 //! 将 ChartSpec 和 DataTable 渲染为热力图的 Canvas 指令。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::{compute_layout, PlotArea};
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
 use deneb_core::*;
 
 /// HeatmapChart 渲染器
@@ -39,31 +39,37 @@ impl HeatmapChart {
         let mut hit_regions = Vec::new();
 
         // 背景层
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, plot_area),
+        );
 
         // 网格层（热力图无传统网格线，跳过）
 
         // 数据层（单元格）
-        let (data_commands, cell_regions) = Self::render_cells(
-            spec,
-            theme,
-            &x_scale,
-            &y_scale,
-            &color_scale,
-            data,
-        )?;
+        let (data_commands, cell_regions) =
+            Self::render_cells(spec, theme, &x_scale, &y_scale, &color_scale, data)?;
         layers.update_layer(LayerKind::Data, data_commands);
         hit_regions.extend(cell_regions);
 
         // 轴层
-        layers.update_layer(LayerKind::Axis, Self::render_axes(spec, theme, &layout, plot_area, &x_scale, &y_scale));
+        layers.update_layer(
+            LayerKind::Axis,
+            Self::render_axes(spec, theme, &layout, plot_area, &x_scale, &y_scale),
+        );
 
         // 图例层（色标）
-        layers.update_layer(LayerKind::Legend, Self::render_color_bar(spec, theme, &color_scale, plot_area));
+        layers.update_layer(
+            LayerKind::Legend,
+            Self::render_color_bar(spec, theme, &color_scale, plot_area),
+        );
 
         // 标题层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -111,10 +117,16 @@ impl HeatmapChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -129,30 +141,36 @@ impl HeatmapChart {
         data: &DataTable,
         plot_area: &PlotArea,
     ) -> Result<(BandScale, BandScale, LinearScale), ComponentError> {
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "x encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let y_field = spec.encoding.y.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "y encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let color_field = spec.encoding.color.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: "color encoding is required".to_string(),
-            }
-        })?;
+        let color_field =
+            spec.encoding
+                .color
+                .as_ref()
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: "color encoding is required".to_string(),
+                })?;
 
         // X 轴类别
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("x field '{}' not found", x_field.name),
-            }
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found", x_field.name),
+                })?;
 
         // X 轴类别(首现序去重 — 确定性:HashSet 随机序会导致跨渲染单元格洗牌)
         let mut seen = std::collections::HashSet::new();
@@ -171,11 +189,11 @@ impl HeatmapChart {
         );
 
         // Y 轴类别
-        let y_column = data.get_column(&y_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("y field '{}' not found", y_field.name),
-            }
-        })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("y field '{}' not found", y_field.name),
+                })?;
 
         // Y 轴类别(首现序去重,同 x — 确定性)
         let mut seen = std::collections::HashSet::new();
@@ -194,11 +212,11 @@ impl HeatmapChart {
         );
 
         // 颜色比例尺
-        let color_column = data.get_column(&color_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("color field '{}' not found", color_field.name),
-            }
-        })?;
+        let color_column =
+            data.get_column(&color_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("color field '{}' not found", color_field.name),
+                })?;
 
         let mut min: Option<f64> = None;
         let mut max: Option<f64> = None;
@@ -215,15 +233,28 @@ impl HeatmapChart {
             _ => (0.0, 100.0),
         };
 
+        let (mut min, mut max) = (min, max);
+        if let Some(cfg) = spec.color_scale.as_ref() {
+            if let Some(v) = cfg.domain_min.filter(|v| v.is_finite()) {
+                min = v;
+            }
+            if let Some(v) = cfg.domain_max.filter(|v| v.is_finite()) {
+                max = v;
+            }
+        }
+        if !(max > min) {
+            max = min + 1.0;
+        }
         let color_scale = LinearScale::new(min, max, 0.0, 1.0);
 
         Ok((x_scale, y_scale, color_scale))
     }
 
-    /// 将归一化值映射为颜色字符串(T27:锚点由 theme 派生,去硬编码 RdBu)
+    /// 将归一化值映射为颜色字符串(锚点由 theme 派生,去硬编码 RdBu)
     ///
     /// 锚点序 = 低/error → 中/background → 高/success(发散语义:
     /// 低值冷、高值暖,色彩随宿主 tokens 的 Light/Dark 模式联动)
+    #[cfg(test)]
     fn color_for_value_anchors(t: f64, lo: &str, mid: &str, hi: &str) -> String {
         let t = t.clamp(0.0, 1.0);
         let (r0, g0, b0) = parse_hex_rgb(lo);
@@ -248,14 +279,111 @@ impl HeatmapChart {
     }
 
     /// 兼容保留:默认锚点(无 theme 上下文的旧调用路径)
+    #[cfg(test)]
     fn color_for_value(t: f64) -> String {
         Self::color_for_value_anchors(t, "#313695", "#f7f7f7", "#a50026")
     }
 
-    /// theme 锚点版调用(T27 主路径)
-    fn color_for_value_with_theme<T: Theme>(t: f64, theme: &T) -> String {
+    fn stops_for<T: Theme>(spec: &ChartSpec, theme: &T) -> Vec<String> {
+        if let Some(cfg) = spec.color_scale.as_ref() {
+            if !cfg.colors.is_empty() {
+                return cfg.colors.clone();
+            }
+        }
         let (lo, mid, hi) = theme.diverging_anchors();
-        Self::color_for_value_anchors(t, &lo, &mid, &hi)
+        vec![lo, mid, hi]
+    }
+
+    fn sample_stops(stops: &[deneb_core::Rgba], t: f64) -> String {
+        if stops.is_empty() {
+            return "#888888".to_string();
+        }
+        if stops.len() == 1 {
+            return format!("#{:02x}{:02x}{:02x}", stops[0].r, stops[0].g, stops[0].b);
+        }
+        let t = t.clamp(0.0, 1.0);
+        let pos = t * (stops.len() - 1) as f64;
+        let lo = pos.floor() as usize;
+        let hi = (lo + 1).min(stops.len() - 1);
+        let frac = pos - lo as f64;
+        let mix = |a: u8, b: u8| -> u8 {
+            (a as f64 + (b as f64 - a as f64) * frac).clamp(0.0, 255.0) as u8
+        };
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            mix(stops[lo].r, stops[hi].r),
+            mix(stops[lo].g, stops[hi].g),
+            mix(stops[lo].b, stops[hi].b)
+        )
+    }
+
+    fn quantile(sorted: &[f64], p: f64) -> f64 {
+        if sorted.is_empty() {
+            return 0.0;
+        }
+        let idx = ((sorted.len() - 1) as f64 * p.clamp(0.0, 1.0)).round() as usize;
+        sorted[idx.min(sorted.len() - 1)]
+    }
+
+    fn scaled_value_color<T: Theme>(
+        spec: &ChartSpec,
+        theme: &T,
+        value: Option<f64>,
+        sorted: &[f64],
+        min: f64,
+        max: f64,
+    ) -> String {
+        let cfg = spec.color_scale.as_ref();
+        let Some(value) = value.filter(|v| v.is_finite()) else {
+            return cfg
+                .and_then(|c| c.missing_color.clone())
+                .unwrap_or_else(|| "#c8c8c8".to_string());
+        };
+        let kind = cfg.map(|c| c.kind.as_str()).unwrap_or("continuous");
+        let stops_src = Self::stops_for(spec, theme);
+        let stops: Vec<deneb_core::Rgba> = stops_src
+            .iter()
+            .filter_map(|c| deneb_core::Rgba::parse(c))
+            .collect();
+        let span = (max - min).max(f64::EPSILON);
+        let t = ((value - min) / span).clamp(0.0, 1.0);
+        match kind {
+            "quantize" => {
+                let steps = cfg.and_then(|c| c.steps).unwrap_or(5).clamp(1, 64);
+                let idx = ((t * steps as f64).floor() as u32).min(steps - 1);
+                let frac = (idx as f64 + 0.5) / steps as f64;
+                Self::sample_stops(&stops, frac)
+            }
+            "quantile" => {
+                let steps = cfg.and_then(|c| c.steps).unwrap_or(5).clamp(1, 64);
+                if steps <= 1 || sorted.is_empty() {
+                    Self::sample_stops(&stops, 0.5)
+                } else {
+                    let mut idx = 0u32;
+                    for i in 1..steps {
+                        let threshold = Self::quantile(sorted, i as f64 / steps as f64);
+                        if value >= threshold {
+                            idx = i.min(steps - 1);
+                        }
+                    }
+                    Self::sample_stops(&stops, (idx as f64 + 0.5) / steps as f64)
+                }
+            }
+            "threshold" => {
+                let mut thresholds = cfg.map(|c| c.thresholds.clone()).unwrap_or_default();
+                thresholds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let class = thresholds.iter().filter(|t| value >= **t).count();
+                let colors = cfg.map(|c| c.colors.as_slice()).unwrap_or(&[]);
+                if colors.len() == thresholds.len() + 1 {
+                    colors[class].clone()
+                } else if thresholds.is_empty() {
+                    Self::sample_stops(&stops, 0.5)
+                } else {
+                    Self::sample_stops(&stops, class as f64 / thresholds.len() as f64)
+                }
+            }
+            _ => Self::sample_stops(&stops, t),
+        }
     }
 
     /// 渲染热力图单元格
@@ -270,13 +398,39 @@ impl HeatmapChart {
         let mut output = RenderOutput::new();
         let mut hit_regions = Vec::new();
 
-        let x_field_name = _spec.encoding.x.as_ref().map(|f| f.name.as_str()).unwrap_or("");
-        let y_field_name = _spec.encoding.y.as_ref().map(|f| f.name.as_str()).unwrap_or("");
-        let color_field_name = _spec.encoding.color.as_ref().map(|f| f.name.as_str()).unwrap_or("");
+        let x_field_name = _spec
+            .encoding
+            .x
+            .as_ref()
+            .map(|f| f.name.as_str())
+            .unwrap_or("");
+        let y_field_name = _spec
+            .encoding
+            .y
+            .as_ref()
+            .map(|f| f.name.as_str())
+            .unwrap_or("");
+        let color_field_name = _spec
+            .encoding
+            .color
+            .as_ref()
+            .map(|f| f.name.as_str())
+            .unwrap_or("");
 
         let x_column = data.get_column(x_field_name);
         let y_column = data.get_column(y_field_name);
         let color_column = data.get_column(color_field_name);
+
+        let mut sorted: Vec<f64> = color_column
+            .map(|col| {
+                col.values
+                    .iter()
+                    .filter_map(|v| v.as_numeric())
+                    .filter(|v| v.is_finite())
+                    .collect()
+            })
+            .unwrap_or_default();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
         let row_count = data.row_count();
         for row_idx in 0..row_count {
@@ -290,16 +444,16 @@ impl HeatmapChart {
                 .unwrap_or("");
             let color_val = color_column
                 .and_then(|col| col.get(row_idx))
-                .and_then(|v| v.as_numeric())
-                .unwrap_or(0.0);
+                .and_then(|v| v.as_numeric());
 
             let band_start_x = x_scale.band_start(x_val).unwrap_or(0.0);
             let band_width_x = x_scale.band_width();
             let band_start_y = y_scale.band_start(y_val).unwrap_or(0.0);
             let band_width_y = y_scale.band_width();
 
-            let t = color_scale.map(color_val);
-            let color = Self::color_for_value_with_theme(t, _theme);
+            let (domain_min, domain_max) = color_scale.domain();
+            let color =
+                Self::scaled_value_color(_spec, _theme, color_val, &sorted, domain_min, domain_max);
 
             output.add_command(DrawCmd::Rect {
                 x: band_start_x,
@@ -311,7 +465,7 @@ impl HeatmapChart {
                 corner_radius: None,
                 corner_radii: None,
                 id: Some(row_idx as u32),
-});
+            });
 
             // 收集该行所有字段值
             let mut row_data = Vec::new();
@@ -360,7 +514,7 @@ impl HeatmapChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
 
             // X 轴标签：在每个 band 中心
             let tick_size = theme.layout_config().tick_length;
@@ -387,7 +541,7 @@ impl HeatmapChart {
                         dash: None,
                         line_cap: None,
                         id: None,
-});
+                    });
 
                     output.add_command(DrawCmd::Text {
                         x: tick_pos,
@@ -401,20 +555,30 @@ impl HeatmapChart {
             }
 
             if let Some(x_field) = &spec.encoding.x {
-                let title = x_field.title.as_ref().unwrap_or(&x_field.name);
-                let label_style = TextStyle::new()
-                    .with_font_size(theme.label_font_size())
-                    .with_font_family(theme.font_family())
-                    .with_fill(FillStyle::Color(theme.foreground_color().to_string()));
+                let declared = spec
+                    .axis_config
+                    .as_ref()
+                    .and_then(|cfg| cfg.x.as_ref())
+                    .and_then(|s| s.title.as_deref());
+                if let Some(title) = super::shared::axis_title_text(
+                    declared,
+                    x_field.title.as_deref(),
+                    &x_field.name,
+                ) {
+                    let label_style = TextStyle::new()
+                        .with_font_size(theme.label_font_size())
+                        .with_font_family(theme.font_family())
+                        .with_fill(FillStyle::Color(theme.foreground_color().to_string()));
 
-                output.add_command(DrawCmd::Text {
-                    x: plot_area.x + plot_area.width / 2.0,
-                    y: plot_area.y + plot_area.height + theme.margin().bottom - 5.0,
-                    content: title.clone(),
-                    style: label_style,
-                    anchor: TextAnchor::Middle,
-                    baseline: TextBaseline::Bottom,
-                });
+                    output.add_command(DrawCmd::Text {
+                        x: plot_area.x + plot_area.width / 2.0,
+                        y: plot_area.y + plot_area.height + theme.margin().bottom - 5.0,
+                        content: title.into_owned(),
+                        style: label_style,
+                        anchor: TextAnchor::Middle,
+                        baseline: TextBaseline::Bottom,
+                    });
+                }
             }
         }
 
@@ -430,7 +594,7 @@ impl HeatmapChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
 
             let tick_size = theme.layout_config().tick_length;
             let text_style = TextStyle::new()
@@ -449,7 +613,7 @@ impl HeatmapChart {
                     dash: None,
                     line_cap: None,
                     id: None,
-});
+                });
 
                 output.add_command(DrawCmd::Text {
                     x: y_axis.position - tick_size - 5.0,
@@ -462,20 +626,30 @@ impl HeatmapChart {
             }
 
             if let Some(y_field) = &spec.encoding.y {
-                let title = y_field.title.as_ref().unwrap_or(&y_field.name);
-                let label_style = TextStyle::new()
-                    .with_font_size(theme.label_font_size())
-                    .with_font_family(theme.font_family())
-                    .with_fill(FillStyle::Color(theme.foreground_color().to_string()));
+                let declared = spec
+                    .axis_config
+                    .as_ref()
+                    .and_then(|cfg| cfg.y.as_ref())
+                    .and_then(|s| s.title.as_deref());
+                if let Some(title) = super::shared::axis_title_text(
+                    declared,
+                    y_field.title.as_deref(),
+                    &y_field.name,
+                ) {
+                    let label_style = TextStyle::new()
+                        .with_font_size(theme.label_font_size())
+                        .with_font_family(theme.font_family())
+                        .with_fill(FillStyle::Color(theme.foreground_color().to_string()));
 
-                output.add_command(DrawCmd::Text {
-                    x: plot_area.x - theme.margin().left + 5.0,
-                    y: plot_area.y + plot_area.height / 2.0,
-                    content: title.clone(),
-                    style: label_style,
-                    anchor: TextAnchor::Middle,
-                    baseline: TextBaseline::Top,
-                });
+                    output.add_command(DrawCmd::Text {
+                        x: plot_area.x - theme.margin().left + 5.0,
+                        y: plot_area.y + plot_area.height / 2.0,
+                        content: title.into_owned(),
+                        style: label_style,
+                        anchor: TextAnchor::Middle,
+                        baseline: TextBaseline::Top,
+                    });
+                }
             }
         }
 
@@ -505,13 +679,23 @@ impl HeatmapChart {
                 y1: bar_y,
             },
             stops: {
-                // 发散色标三锚点(T27:theme 派生 — error → background → success)
-                let (lo, mid, hi) = theme.diverging_anchors();
-                vec![
-                    GradientStop::new(0.0, lo),
-                    GradientStop::new(0.5, mid),
-                    GradientStop::new(1.0, hi),
-                ]
+                let colors = Self::stops_for(_spec, theme);
+                if colors.len() >= 2 {
+                    colors
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            GradientStop::new(i as f64 / (colors.len() - 1) as f64, c.clone())
+                        })
+                        .collect()
+                } else {
+                    let (lo, mid, hi) = theme.diverging_anchors();
+                    vec![
+                        GradientStop::new(0.0, lo),
+                        GradientStop::new(0.5, mid),
+                        GradientStop::new(1.0, hi),
+                    ]
+                }
             },
         };
 
@@ -525,7 +709,7 @@ impl HeatmapChart {
             corner_radius: None,
             corner_radii: None,
             id: None,
-});
+        });
 
         // 色标刻度标签
         let (domain_min, domain_max) = color_scale.domain();
@@ -551,7 +735,7 @@ impl HeatmapChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
 
             // 标签
             let label = if value.fract() == 0.0 && value.abs() < 1e10 {
@@ -713,9 +897,8 @@ mod tests {
     fn test_heatmap_validate_missing_field() {
         let spec = create_heatmap_spec();
         let theme = DefaultTheme;
-        let data = DataTable::with_columns(vec![
-            Column::new("wrong_field", DataType::Nominal, vec![]),
-        ]);
+        let data =
+            DataTable::with_columns(vec![Column::new("wrong_field", DataType::Nominal, vec![])]);
 
         let result = HeatmapChart::render(&spec, &theme, &data);
         assert!(result.is_err());
@@ -819,10 +1002,7 @@ mod tests {
             Column::new(
                 "value",
                 DataType::Quantitative,
-                vec![
-                    FieldValue::Numeric(50.0),
-                    FieldValue::Numeric(50.0),
-                ],
+                vec![FieldValue::Numeric(50.0), FieldValue::Numeric(50.0)],
             ),
         ]);
 
@@ -834,6 +1014,7 @@ mod tests {
 }
 
 /// CSS hex("#rrggbb"/"#rgb")→ (r, g, b) u8;解析失败回退中灰(可视化温和降级)
+#[cfg(test)]
 fn parse_hex_rgb(css: &str) -> (u8, u8, u8) {
     let h = css.trim().strip_prefix('#').unwrap_or(css.trim());
     match h.len() {

@@ -5,6 +5,9 @@
 /// Shared rendering helpers
 pub mod shared;
 
+/// 复合图层扩展（区间带/误差棒）
+pub mod overlay;
+
 /// line/area 路径插值器(Vega-Lite interpolate 词表单源)
 pub mod interpolate;
 
@@ -52,6 +55,15 @@ pub mod chord;
 
 /// ContourChart 实现
 pub mod contour_chart;
+
+/// v6 新图族：日历热力
+pub mod calendar;
+/// v6 新图族：网络图
+pub mod network;
+/// v6 新图族：平行坐标
+pub mod parallel;
+/// v6 新图族：矩形树图
+pub mod treemap;
 
 use deneb_core::{HitRegion, RenderLayers};
 
@@ -119,17 +131,21 @@ impl From<RenderLayers> for ChartOutput {
 pub use area::AreaChart;
 pub use bar::BarChart;
 pub use box_plot::BoxPlotChart;
+pub use calendar::CalendarChart;
 pub use candlestick::CandlestickChart;
 pub use chord::ChordChart;
 pub use contour_chart::ContourChart;
 pub use heatmap::HeatmapChart;
 pub use histogram::HistogramChart;
 pub use line::LineChart;
+pub use network::NetworkChart;
+pub use parallel::ParallelChart;
 pub use pie::PieChart;
 pub use radar::RadarChart;
 pub use sankey::SankeyChart;
 pub use scatter::ScatterChart;
 pub use strip::StripChart;
+pub use treemap::TreemapChart;
 pub use waterfall::WaterfallChart;
 
 #[cfg(test)]

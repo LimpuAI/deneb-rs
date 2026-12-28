@@ -1,16 +1,17 @@
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::{compute_layout, PlotArea};
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
-use deneb_core::*;
 use deneb_core::algorithm::lttb;
+use deneb_core::*;
 use std::collections::HashMap;
 
 /// Scale wrapper enum for dynamic dispatch
 enum NumericScale {
     Linear(LinearScale),
     Time(TimeScale),
+    Band(BandScale),
 }
 
 impl NumericScale {
@@ -18,6 +19,20 @@ impl NumericScale {
         match self {
             NumericScale::Linear(s) => s.map(input),
             NumericScale::Time(s) => s.map(input),
+            NumericScale::Band(s) => s.band_center(&input.to_string()).unwrap_or(0.0),
+        }
+    }
+
+    fn map_value(&self, value: &FieldValue) -> Option<f64> {
+        match self {
+            NumericScale::Linear(s) => value.as_numeric().map(|v| s.map(v)),
+            NumericScale::Time(s) => value
+                .as_timestamp()
+                .or_else(|| value.as_numeric())
+                .map(|v| s.map(v)),
+            NumericScale::Band(s) => {
+                crate::chart::shared::category_text(value).and_then(|text| s.band_center(&text))
+            }
         }
     }
 }
@@ -70,15 +85,32 @@ impl ScatterChart {
         // 5. 构建 size scale（如果有 size encoding）
         let size_scale = Self::build_size_scale(spec, data)?;
 
-        // 6. 为每个系列生成散点
-        let palette = theme.palette(series.len().max(1));
+        // 6. 为每个系列生成散点（隐藏系列仍占原调色板槽，余下系列颜色不漂移）
+        let palette_slots = series.len()
+            + if spec.layers.is_empty() {
+                spec.hidden_series.len()
+            } else {
+                0
+            };
+        let palette = theme.palette(palette_slots.max(1));
         let mut scatter_commands = Vec::new();
         let mut legend_colors = Vec::new();
         let mut all_hit_regions = Vec::new();
 
         for (series_idx, (series_key, series_data)) in series.iter().enumerate() {
-            let palette_color = palette.get(series_idx % palette.len())
-                .unwrap_or(&palette[0]).clone();
+            let hidden_before = if spec.layers.is_empty() {
+                let key = series_key.as_deref().unwrap_or("");
+                spec.hidden_series
+                    .iter()
+                    .filter(|h| h.as_str() < key)
+                    .count()
+            } else {
+                0
+            };
+            let palette_color = palette
+                .get((series_idx + hidden_before) % palette.len())
+                .unwrap_or(&palette[0])
+                .clone();
             // v5 per-series 样式覆盖(color encoding 字段值匹配,"*" 通配)
             let style = spec.series_style_for(series_key.as_deref());
             let color = style
@@ -87,13 +119,7 @@ impl ScatterChart {
             legend_colors.push(color.clone());
 
             // 映射数据到像素坐标
-            let points = Self::map_data_to_points(
-                series_data,
-                data,
-                &x_scale,
-                &y_scale,
-                spec,
-            )?;
+            let points = Self::map_data_to_points(series_data, data, &x_scale, &y_scale, spec)?;
 
             if points.is_empty() {
                 continue;
@@ -110,18 +136,33 @@ impl ScatterChart {
             for ((x, y), original_idx) in downsampled_points.iter().zip(series_data.iter()) {
                 let radius = Self::get_point_radius(*original_idx, spec, data, &size_scale);
 
+                let mut point_color = color.clone();
+                let mut point_opacity: Option<f64> = None;
+                if let Some((c, op)) =
+                    crate::conditions::condition_override(spec, data, *original_idx, None, None)
+                {
+                    if let Some(c) = c {
+                        point_color = c;
+                    }
+                    point_opacity = op;
+                }
+                let fill_color = match point_opacity {
+                    Some(op) => with_alpha(&point_color, op.clamp(0.0, 1.0)),
+                    None => point_color,
+                };
                 let circle = DrawCmd::Circle {
                     cx: *x,
                     cy: *y,
                     r: radius,
-                    fill: Some(FillStyle::Color(color.clone())),
+                    fill: Some(FillStyle::Color(fill_color)),
                     stroke: None,
                     id: Some(*original_idx as u32),
-};
+                };
                 scatter_commands.push(circle);
 
                 // 生成 HitRegion
-                let row_data: Vec<FieldValue> = data.columns
+                let row_data: Vec<FieldValue> = data
+                    .columns
                     .iter()
                     .filter_map(|col| col.values.get(*original_idx).cloned())
                     .collect();
@@ -140,11 +181,17 @@ impl ScatterChart {
         }
 
         // 7. 参考线(v5 样式面)— Annotation 层,非交互件不入 hit-regions
-        let x_max = spec.encoding.x.as_ref()
+        let x_max = spec
+            .encoding
+            .x
+            .as_ref()
             .and_then(|f| data.get_column(&f.name))
             .and_then(|col| Self::get_numeric_range(col).ok())
             .map(|(_, max)| max);
-        let y_max = spec.encoding.y.as_ref()
+        let y_max = spec
+            .encoding
+            .y
+            .as_ref()
             .and_then(|f| data.get_column(&f.name))
             .and_then(|col| Self::get_numeric_range(col).ok())
             .map(|(_, max)| max);
@@ -159,11 +206,8 @@ impl ScatterChart {
         );
 
         // 8. 生成轴指令（grid + axis layers）
-        let (grid_commands, axis_commands) = super::shared::render_cartesian_grid_and_axes(
-            spec,
-            &layout,
-            theme,
-        );
+        let (grid_commands, axis_commands) =
+            super::shared::render_cartesian_grid_and_axes(spec, &layout, theme);
 
         // 9. 生成背景指令
         let background_commands = super::shared::render_background(spec, theme);
@@ -189,12 +233,18 @@ impl ScatterChart {
 
         // Title 层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &layout.plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &layout.plot_area),
+            );
         }
 
-        // Legend 层(多系列;T26;v5 per-series 颜色覆盖同步进图例)
+        // Legend 层(多系列;per-series 颜色覆盖同步进图例)
         if spec.legend_visible(series.len()) {
-            let labels: Vec<String> = series.iter().map(|(k, _)| k.clone().unwrap_or_default()).collect();
+            let labels: Vec<String> = series
+                .iter()
+                .map(|(k, _)| k.clone().unwrap_or_default())
+                .collect();
             let colors = legend_colors;
             layers.update_layer(
                 LayerKind::Legend,
@@ -268,26 +318,51 @@ impl ScatterChart {
         plot_area: &PlotArea,
         data: &DataTable,
     ) -> Result<NumericScale, ComponentError> {
-        let x_field = spec.encoding.x.as_ref()
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.x is required".to_string(),
             })?;
 
-        let column = data.get_column(&x_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", x_field.name),
-            })?;
-
-        let (min, max) = Self::get_numeric_range(column)?;
+        let column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", x_field.name),
+                })?;
 
         let range = (plot_area.x, plot_area.x + plot_area.width);
 
-        let scale: NumericScale = match x_field.data_type {
-            DataType::Quantitative => NumericScale::Linear(LinearScale::new(min, max, range.0, range.1)),
-            DataType::Temporal => NumericScale::Time(TimeScale::new(min, max, range.0, range.1)),
-            _ => return Err(ComponentError::InvalidConfig {
-                reason: format!("x axis does not support {:?} type", x_field.data_type),
-            }),
+        let padding = spec
+            .axis_config
+            .as_ref()
+            .and_then(|cfg| cfg.x.as_ref())
+            .and_then(|s| s.band_padding)
+            .map(|p| p.clamp(0.0, 0.6))
+            .unwrap_or(0.3);
+
+        let scale = match x_field.data_type {
+            DataType::Quantitative => {
+                let (min, max) = Self::get_numeric_range(column)?;
+                NumericScale::Linear(LinearScale::new(min, max, range.0, range.1))
+            }
+            DataType::Temporal => {
+                let (min, max) = Self::get_numeric_range(column)?;
+                NumericScale::Time(TimeScale::new(min, max, range.0, range.1))
+            }
+            DataType::Nominal | DataType::Ordinal => {
+                let mut cats: Vec<String> = Vec::new();
+                for v in &column.values {
+                    let Some(text) = crate::chart::shared::category_text(v) else {
+                        continue;
+                    };
+                    if !cats.iter().any(|c| c == &text) {
+                        cats.push(text);
+                    }
+                }
+                NumericScale::Band(BandScale::new(cats, range.0, range.1, padding))
+            }
         };
 
         Ok(scale)
@@ -299,20 +374,27 @@ impl ScatterChart {
         plot_area: &PlotArea,
         data: &DataTable,
     ) -> Result<LinearScale, ComponentError> {
-        let y_field = spec.encoding.y.as_ref()
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.y is required".to_string(),
             })?;
 
-        let column = data.get_column(&y_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", y_field.name),
-            })?;
+        let column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", y_field.name),
+                })?;
 
         let (min, max) = Self::get_numeric_range(column)?;
 
         let range = (plot_area.y + plot_area.height, plot_area.y); // Y 轴翻转
 
+        if let Some((omin, omax)) = spec.y_domain_override {
+            return Ok(LinearScale::new(omin, omax, range.0, range.1));
+        }
         // v5 nice-domain 面：域上界策略单源（与布局轴刻度同策略）
         let max = crate::layout::resolve_y_domain_max(spec, max);
 
@@ -325,10 +407,11 @@ impl ScatterChart {
         data: &DataTable,
     ) -> Result<Option<LinearScale>, ComponentError> {
         if let Some(size_field) = &spec.encoding.size {
-            let column = data.get_column(&size_field.name)
-                .ok_or_else(|| ComponentError::InvalidConfig {
-                    reason: format!("column '{}' not found", size_field.name),
-                })?;
+            let column =
+                data.get_column(&size_field.name)
+                    .ok_or_else(|| ComponentError::InvalidConfig {
+                        reason: format!("column '{}' not found", size_field.name),
+                    })?;
 
             let (min, max) = Self::get_numeric_range(column)?;
 
@@ -381,13 +464,11 @@ impl ScatterChart {
 
             // 排序：按 key 的字母顺序
             let mut sorted_groups: Vec<_> = groups.into_iter().collect();
-            sorted_groups.sort_by(|a, b| {
-                match (a.0.as_ref(), b.0.as_ref()) {
-                    (Some(ka), Some(kb)) => ka.cmp(kb),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
-                }
+            sorted_groups.sort_by(|a, b| match (a.0.as_ref(), b.0.as_ref()) {
+                (Some(ka), Some(kb)) => ka.cmp(kb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
             });
 
             sorted_groups
@@ -405,52 +486,66 @@ impl ScatterChart {
         y_scale: &LinearScale,
         spec: &ChartSpec,
     ) -> Result<Vec<(f64, f64)>, ComponentError> {
-        let x_field = spec.encoding.x.as_ref()
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.x is required".to_string(),
             })?;
 
-        let y_field = spec.encoding.y.as_ref()
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
             .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "encoding.y is required".to_string(),
             })?;
 
-        let x_column = data.get_column(&x_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", x_field.name),
-            })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", x_field.name),
+                })?;
 
-        let y_column = data.get_column(&y_field.name)
-            .ok_or_else(|| ComponentError::InvalidConfig {
-                reason: format!("column '{}' not found", y_field.name),
-            })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("column '{}' not found", y_field.name),
+                })?;
 
         let mut points = Vec::new();
 
         for &i in row_indices {
-            let x_value = x_column.values.get(i)
+            let x_value = x_column
+                .values
+                .get(i)
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("row index {} out of bounds", i),
                 })?;
 
-            let y_value = y_column.values.get(i)
+            let y_value = y_column
+                .values
+                .get(i)
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("row index {} out of bounds", i),
                 })?;
 
-            let x_num = x_value.as_numeric()
-                .or_else(|| x_value.as_timestamp())
-                .ok_or_else(|| ComponentError::InvalidConfig {
-                    reason: format!("x value at row {} is not numeric", i),
-                })?;
+            let x_num =
+                x_scale
+                    .map_value(x_value)
+                    .ok_or_else(|| ComponentError::InvalidConfig {
+                        reason: format!("x value at row {} cannot be mapped by x scale", i),
+                    })?;
 
-            let y_num = y_value.as_numeric()
+            let y_num = y_value
+                .as_numeric()
                 .or_else(|| y_value.as_timestamp())
                 .ok_or_else(|| ComponentError::InvalidConfig {
                     reason: format!("y value at row {} is not numeric", i),
                 })?;
 
-            let px = x_scale.map(x_num);
+            let px = x_num;
             let py = y_scale.map(y_num);
 
             points.push((px, py));
@@ -491,20 +586,28 @@ mod tests {
 
     fn create_test_data() -> DataTable {
         DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(2.0),
-                FieldValue::Numeric(3.0),
-                FieldValue::Numeric(4.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(15.0),
-                FieldValue::Numeric(25.0),
-                FieldValue::Numeric(30.0),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(2.0),
+                    FieldValue::Numeric(3.0),
+                    FieldValue::Numeric(4.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(25.0),
+                    FieldValue::Numeric(30.0),
+                ],
+            ),
         ])
     }
 
@@ -556,8 +659,18 @@ mod tests {
         let output = result.unwrap();
 
         // 验证只有背景层
-        assert!(!output.layers.get_layer(LayerKind::Background).unwrap().commands.is_empty());
-        assert!(output.layers.get_layer(LayerKind::Data).unwrap().commands.is_empty());
+        assert!(!output
+            .layers
+            .get_layer(LayerKind::Background)
+            .unwrap()
+            .commands
+            .is_empty());
+        assert!(output
+            .layers
+            .get_layer(LayerKind::Data)
+            .unwrap()
+            .commands
+            .is_empty());
         assert!(output.hit_regions.is_empty());
     }
 
@@ -601,24 +714,36 @@ mod tests {
             .unwrap();
 
         let data = DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-                FieldValue::Numeric(15.0),
-                FieldValue::Numeric(25.0),
-            ]),
-            Column::new("category", DataType::Nominal, vec![
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("A".to_string()),
-                FieldValue::Text("B".to_string()),
-                FieldValue::Text("B".to_string()),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                    FieldValue::Numeric(0.0),
+                    FieldValue::Numeric(1.0),
+                ],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![
+                    FieldValue::Numeric(10.0),
+                    FieldValue::Numeric(20.0),
+                    FieldValue::Numeric(15.0),
+                    FieldValue::Numeric(25.0),
+                ],
+            ),
+            Column::new(
+                "category",
+                DataType::Nominal,
+                vec![
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("A".to_string()),
+                    FieldValue::Text("B".to_string()),
+                    FieldValue::Text("B".to_string()),
+                ],
+            ),
         ]);
 
         let theme = crate::theme::DefaultTheme;
@@ -648,18 +773,21 @@ mod tests {
             .unwrap();
 
         let data = DataTable::with_columns(vec![
-            Column::new("x", DataType::Quantitative, vec![
-                FieldValue::Numeric(0.0),
-                FieldValue::Numeric(1.0),
-            ]),
-            Column::new("y", DataType::Quantitative, vec![
-                FieldValue::Numeric(10.0),
-                FieldValue::Numeric(20.0),
-            ]),
-            Column::new("size", DataType::Quantitative, vec![
-                FieldValue::Numeric(1.0),
-                FieldValue::Numeric(10.0),
-            ]),
+            Column::new(
+                "x",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(0.0), FieldValue::Numeric(1.0)],
+            ),
+            Column::new(
+                "y",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(10.0), FieldValue::Numeric(20.0)],
+            ),
+            Column::new(
+                "size",
+                DataType::Quantitative,
+                vec![FieldValue::Numeric(1.0), FieldValue::Numeric(10.0)],
+            ),
         ]);
 
         let theme = crate::theme::DefaultTheme;
@@ -688,9 +816,8 @@ mod tests {
         let theme = crate::theme::DefaultTheme;
 
         // 创建大数据集（超过 10000 点）
-        let large_data: Vec<FieldValue> = (0..15000)
-            .map(|i| FieldValue::Numeric(i as f64))
-            .collect();
+        let large_data: Vec<FieldValue> =
+            (0..15000).map(|i| FieldValue::Numeric(i as f64)).collect();
 
         let data = DataTable::with_columns(vec![
             Column::new("x", DataType::Quantitative, large_data.clone()),
@@ -703,9 +830,25 @@ mod tests {
         let output = result.unwrap();
 
         // 应该成功渲染并降采样
-        assert!(output.layers.get_layer(LayerKind::Data).unwrap().commands.len() > 0);
+        assert!(
+            output
+                .layers
+                .get_layer(LayerKind::Data)
+                .unwrap()
+                .commands
+                .len()
+                > 0
+        );
         // 降采样后的点数应该少于原始数据
-        assert!(output.layers.get_layer(LayerKind::Data).unwrap().commands.len() < 15000);
+        assert!(
+            output
+                .layers
+                .get_layer(LayerKind::Data)
+                .unwrap()
+                .commands
+                .len()
+                < 15000
+        );
     }
 
     #[test]

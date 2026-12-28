@@ -30,7 +30,8 @@ fn create_host() -> WasmHost {
             arrow: Some(ARROW_WASM.to_string()),
             parquet: Some(PARQUET_WASM.to_string()),
         },
-    ).expect("Failed to create WasmHost")
+    )
+    .expect("Failed to create WasmHost")
 }
 
 /// 创建 Arrow IPC 测试数据（x: [1,2,3], y: [10,20,30]）
@@ -44,7 +45,8 @@ fn make_arrow_ipc() -> Vec<u8> {
     let batch = RecordBatch::try_new(
         std::sync::Arc::new(schema),
         vec![std::sync::Arc::new(x), std::sync::Arc::new(y)],
-    ).unwrap();
+    )
+    .unwrap();
 
     let mut buf = Vec::new();
     {
@@ -66,7 +68,8 @@ fn make_parquet() -> Vec<u8> {
     let batch = RecordBatch::try_new(
         std::sync::Arc::new(schema),
         vec![std::sync::Arc::new(x), std::sync::Arc::new(y)],
-    ).unwrap();
+    )
+    .unwrap();
 
     let mut buf = Vec::new();
     {
@@ -93,7 +96,9 @@ fn test_wasm_parse_arrow() {
 fn test_wasm_parse_parquet() {
     let mut host = create_host();
     let parquet_data = make_parquet();
-    let table = host.parse_parquet(&parquet_data).expect("parse_parquet failed");
+    let table = host
+        .parse_parquet(&parquet_data)
+        .expect("parse_parquet failed");
 
     assert_eq!(table.columns.len(), 2, "should have 2 columns");
     assert_eq!(table.rows.len(), 3, "should have 3 rows");
@@ -134,9 +139,12 @@ fn test_wasm_render_arrow() {
         live: None,
         interpolate: None,
         bar_mode: None,
+        ..Default::default()
     };
 
-    let result = host.render(&arrow_data, "arrow", &spec).expect("render arrow failed");
+    let result = host
+        .render(&arrow_data, "arrow", &spec)
+        .expect("render arrow failed");
     assert!(!result.layers.is_empty(), "should have render layers");
 }
 
@@ -173,8 +181,11 @@ fn test_wasm_render_parquet() {
         live: None,
         interpolate: None,
         bar_mode: None,
+        ..Default::default()
     };
 
-    let result = host.render(&parquet_data, "parquet", &spec).expect("render parquet failed");
+    let result = host
+        .render(&parquet_data, "parquet", &spec)
+        .expect("render parquet failed");
     assert!(!result.layers.is_empty(), "should have render layers");
 }

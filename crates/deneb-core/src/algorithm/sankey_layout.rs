@@ -197,9 +197,10 @@ pub fn layout_sankey(
     let usable_height = height - node_gap * (n as f64); // rough guard
 
     // Compute per-column totals and find the global max
-    let col_totals: Vec<f64> = col_nodes.iter().map(|col| {
-        col.iter().map(|&i| node_flow[i]).sum::<f64>()
-    }).collect();
+    let col_totals: Vec<f64> = col_nodes
+        .iter()
+        .map(|col| col.iter().map(|&i| node_flow[i]).sum::<f64>())
+        .collect();
     let global_max_flow = col_totals.iter().cloned().fold(0.0_f64, f64::max).max(1.0);
 
     let mut rects_indexed: Vec<Option<SankeyNode>> = vec![None; n];
@@ -211,7 +212,8 @@ pub fn layout_sankey(
         // Use unified scale: available height proportional to this column's share
         let col_fraction = col_totals[col] / global_max_flow;
         let total_gaps = node_gap * (nodes_in_col.len() as f64 + 1.0);
-        let available = (usable_height * col_fraction - total_gaps).max(10.0 * nodes_in_col.len() as f64);
+        let available =
+            (usable_height * col_fraction - total_gaps).max(10.0 * nodes_in_col.len() as f64);
         // Top-center the column within the full height
         let col_height = available + total_gaps;
         let col_y_offset = (usable_height - col_height).max(0.0) / 2.0;
@@ -239,17 +241,23 @@ pub fn layout_sankey(
     let node_rects: Vec<SankeyNode> = rects_indexed.iter().filter_map(|opt| opt.clone()).collect();
 
     // Pre-compute per-column bounding boxes for skip-column ribbon routing
-    let col_bounds: Vec<Option<(f64, f64)>> = (0..num_cols).map(|c| {
-        let mut top = f64::MAX;
-        let mut bot = 0.0_f64;
-        for &idx in &col_nodes[c] {
-            if let Some(node) = &rects_indexed[idx] {
-                top = top.min(node.y);
-                bot = bot.max(node.y + node.height);
+    let col_bounds: Vec<Option<(f64, f64)>> = (0..num_cols)
+        .map(|c| {
+            let mut top = f64::MAX;
+            let mut bot = 0.0_f64;
+            for &idx in &col_nodes[c] {
+                if let Some(node) = &rects_indexed[idx] {
+                    top = top.min(node.y);
+                    bot = bot.max(node.y + node.height);
+                }
             }
-        }
-        if top < f64::MAX { Some((top, bot)) } else { None }
-    }).collect();
+            if top < f64::MAX {
+                Some((top, bot))
+            } else {
+                None
+            }
+        })
+        .collect();
 
     // -----------------------------------------------------------------------
     // 4. Generate ribbon control points (cubic Bézier)
@@ -293,12 +301,7 @@ pub fn layout_sankey(
 
         // Normal cubic bezier control points (used by both paths)
         let cx = (x0 + x1) / 2.0;
-        let path_points = vec![
-            (x0, y0_top),
-            (cx, y0_top),
-            (cx, target_y),
-            (x1, target_y),
-        ];
+        let path_points = vec![(x0, y0_top), (cx, y0_top), (cx, target_y), (x1, target_y)];
 
         let route_y = if col_span > 1 {
             // Skip-column link: compute avoidance Y
@@ -393,7 +396,11 @@ mod tests {
         let (nodes, links) = make_simple();
         let result = layout_sankey(&nodes, &links, 400.0, 300.0, 20.0, 8.0);
         // Total ribbon values targeting node 1 should match total link values
-        let link_to_b: f64 = links.iter().filter(|l| l.target == 1).map(|l| l.value).sum();
+        let link_to_b: f64 = links
+            .iter()
+            .filter(|l| l.target == 1)
+            .map(|l| l.value)
+            .sum();
         let ribbon_to_b: f64 = result
             .links
             .iter()

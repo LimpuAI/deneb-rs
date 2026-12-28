@@ -1,25 +1,33 @@
-use deneb_component::{ChartSpec, Encoding, Field, Mark, LineChart, DefaultTheme};
-use deneb_core::{DataTable, Column, DataType, FieldValue};
+use deneb_component::{ChartSpec, DefaultTheme, Encoding, Field, LineChart, Mark};
+use deneb_core::{Column, DataTable, DataType, FieldValue};
 
 fn main() {
     // 创建测试数据
     let data = DataTable::with_columns(vec![
-        Column::new("x", DataType::Quantitative, vec![
-            FieldValue::Numeric(0.0),
-            FieldValue::Numeric(1.0),
-            FieldValue::Numeric(2.0),
-            FieldValue::Numeric(3.0),
-            FieldValue::Numeric(4.0),
-            FieldValue::Numeric(5.0),
-        ]),
-        Column::new("y", DataType::Quantitative, vec![
-            FieldValue::Numeric(10.0),
-            FieldValue::Numeric(25.0),
-            FieldValue::Numeric(15.0),
-            FieldValue::Numeric(30.0),
-            FieldValue::Numeric(20.0),
-            FieldValue::Numeric(35.0),
-        ]),
+        Column::new(
+            "x",
+            DataType::Quantitative,
+            vec![
+                FieldValue::Numeric(0.0),
+                FieldValue::Numeric(1.0),
+                FieldValue::Numeric(2.0),
+                FieldValue::Numeric(3.0),
+                FieldValue::Numeric(4.0),
+                FieldValue::Numeric(5.0),
+            ],
+        ),
+        Column::new(
+            "y",
+            DataType::Quantitative,
+            vec![
+                FieldValue::Numeric(10.0),
+                FieldValue::Numeric(25.0),
+                FieldValue::Numeric(15.0),
+                FieldValue::Numeric(30.0),
+                FieldValue::Numeric(20.0),
+                FieldValue::Numeric(35.0),
+            ],
+        ),
     ]);
 
     // 创建图表规格
@@ -49,7 +57,11 @@ fn main() {
 
             // 打印各层的指令数量
             for layer in output.layers.all() {
-                println!("  Layer {:?}: {} commands", layer.kind, layer.commands.len());
+                println!(
+                    "  Layer {:?}: {} commands",
+                    layer.kind,
+                    layer.commands.len()
+                );
             }
         }
         Err(e) => {

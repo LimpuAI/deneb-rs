@@ -48,6 +48,7 @@ fn main() -> Result<(), String> {
         live: None,
         interpolate: None,
         bar_mode: None,
+        ..Default::default()
     };
     let mut session = ChartSession::new(spec, None)?;
     session.update_data(csv_data, "csv")?;
@@ -57,18 +58,29 @@ fn main() -> Result<(), String> {
     let early = session.render(0.3)?;
     let settled = session.render(1.0)?;
     for layer in &settled.layers {
-        println!("    - {} 层: {} 条指令 (dirty={})",
-            layer.kind, layer.commands.len(), layer.dirty);
+        println!(
+            "    - {} 层: {} 条指令 (dirty={})",
+            layer.kind,
+            layer.commands.len(),
+            layer.dirty
+        );
     }
-    let early_height: f64 = early.layers.iter()
+    let early_height: f64 = early
+        .layers
+        .iter()
         .filter(|l| l.kind == "data")
         .flat_map(|l| l.commands.iter().map(|c| c.params[3]))
         .sum();
-    let final_height: f64 = settled.layers.iter()
+    let final_height: f64 = settled
+        .layers
+        .iter()
         .filter(|l| l.kind == "data")
         .flat_map(|l| l.commands.iter().map(|c| c.params[3]))
         .sum();
-    println!("  柱高总和: t=0.3 时 {:.0}px → t=1.0 时 {:.0}px", early_height, final_height);
+    println!(
+        "  柱高总和: t=0.3 时 {:.0}px → t=1.0 时 {:.0}px",
+        early_height, final_height
+    );
 
     // 示例 4: 命中区(datum 附着,宿主侧 AABB)
     println!("\n=== 示例 4: 命中区与交互 ===");
@@ -78,18 +90,31 @@ fn main() -> Result<(), String> {
         let cx = region.bounds_x + region.bounds_w / 2.0;
         let cy = region.bounds_y + region.bounds_h / 2.0;
         match hit_test(&regions, cx, cy, 5.0) {
-            Some(idx) => println!("  在 ({:.0}, {:.0}) 命中数据点 {} (datum={:?})", cx, cy, idx, region.datum.first()),
+            Some(idx) => println!(
+                "  在 ({:.0}, {:.0}) 命中数据点 {} (datum={:?})",
+                cx,
+                cy,
+                idx,
+                region.datum.first()
+            ),
             None => println!("  未命中任何数据点"),
         }
     }
 
     // 示例 5: 选中交互(高亮 + 置灰过渡)
     println!("\n=== 示例 5: 选中交互 ===");
-    session.set_state(WitInteractionState { hovered: None, selected: vec![1] });
-    let _mid = session.render(0.5)?;   // 过渡中
-    let done = session.render(1.0)?;   // 过渡完成:选中满色 + 其余 0.32
+    session.set_state(WitInteractionState {
+        hovered: None,
+        selected: vec![1],
+        ..Default::default()
+    });
+    let _mid = session.render(0.5)?; // 过渡中
+    let done = session.render(1.0)?; // 过渡完成:选中满色 + 其余 0.32
     let data = done.layers.iter().find(|l| l.kind == "data").unwrap();
-    println!("  选中后 Data 层 {} 条指令(其中含 outline stroke)", data.commands.len());
+    println!(
+        "  选中后 Data 层 {} 条指令(其中含 outline stroke)",
+        data.commands.len()
+    );
 
     // 示例 6: JSON 序列化(协议类型可序列化)
     println!("\n=== 示例 6: JSON 序列化 ===");
@@ -119,8 +144,13 @@ fn main() -> Result<(), String> {
         live: None,
         interpolate: None,
         bar_mode: None,
-    }).unwrap();
-    println!("图表规格 JSON(前 120 字符):\n{}", &spec_json[..120.min(spec_json.len())]);
+        ..Default::default()
+    })
+    .unwrap();
+    println!(
+        "图表规格 JSON(前 120 字符):\n{}",
+        &spec_json[..120.min(spec_json.len())]
+    );
 
     Ok(())
 }

@@ -3,11 +3,11 @@
 //! 将 ChartSpec 和 DataTable 渲染为直方图的 Canvas 指令。
 //! 使用 Sturges' rule 计算分箱数量。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::{compute_layout, PlotArea};
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
 use deneb_core::*;
 
 /// HistogramChart 渲染器
@@ -39,17 +39,19 @@ impl HistogramChart {
         }
 
         // 2. 提取数值数据
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "x encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("x field '{}' not found in data", x_field.name),
-            }
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found in data", x_field.name),
+                })?;
 
         let values: Vec<f64> = x_column
             .values
@@ -77,26 +79,42 @@ impl HistogramChart {
         let mut hit_regions = Vec::new();
 
         // 背景层
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, plot_area),
+        );
 
         // 网格层
         if let Some(y_axis) = &layout.y_axis {
-            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(spec, theme, &y_axis.tick_positions, plot_area));
+            layers.update_layer(
+                LayerKind::Grid,
+                super::shared::render_grid_horizontal(
+                    spec,
+                    theme,
+                    &y_axis.tick_positions,
+                    plot_area,
+                ),
+            );
         }
 
         // 数据层（柱子）
-        let (data_commands, bin_regions) = Self::render_bins(
-            theme, &x_scale, &y_scale, &bins, plot_area,
-        );
+        let (data_commands, bin_regions) =
+            Self::render_bins(theme, &x_scale, &y_scale, &bins, plot_area);
         layers.update_layer(LayerKind::Data, data_commands);
         hit_regions.extend(bin_regions);
 
         // 轴层
-        layers.update_layer(LayerKind::Axis, super::shared::render_axes(spec, theme, &layout, plot_area, false));
+        layers.update_layer(
+            LayerKind::Axis,
+            super::shared::render_axes(spec, theme, &layout, plot_area, false),
+        );
 
         // 标题层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -127,10 +145,16 @@ impl HistogramChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -206,12 +230,7 @@ impl HistogramChart {
         // 分箱计数）
         let max_count = crate::layout::resolve_y_domain_max(spec, max_count);
 
-        LinearScale::new(
-            0.0,
-            max_count,
-            plot_area.y + plot_area.height,
-            plot_area.y,
-        )
+        LinearScale::new(0.0, max_count, plot_area.y + plot_area.height, plot_area.y)
     }
 
     /// 渲染分箱柱子
@@ -250,7 +269,7 @@ impl HistogramChart {
                 corner_radius: None,
                 corner_radii: None,
                 id: Some(i as u32),
-});
+            });
 
             let region = HitRegion::from_rect(
                 x_left,
@@ -276,7 +295,7 @@ impl HistogramChart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{Encoding, Mark, Field};
+    use crate::spec::{Encoding, Field, Mark};
     use crate::theme::DefaultTheme;
     use deneb_core::{Column, DataType, FieldValue};
 
@@ -451,7 +470,12 @@ mod tests {
     }
 
     fn hist_plot() -> PlotArea {
-        PlotArea { x: 50.0, y: 30.0, width: 300.0, height: 200.0 }
+        PlotArea {
+            x: 50.0,
+            y: 30.0,
+            width: 300.0,
+            height: 200.0,
+        }
     }
 
     #[test]
@@ -461,7 +485,11 @@ mod tests {
             max: Some(40.0),
             ..Default::default()
         }));
-        let bins = vec![Bin { left: 0.0, right: 1.0, count: 60 }];
+        let bins = vec![Bin {
+            left: 0.0,
+            right: 1.0,
+            count: 60,
+        }];
         let y_scale = HistogramChart::build_y_scale(&spec, &bins, &hist_plot());
         assert_eq!(y_scale.domain(), (0.0, 40.0));
     }
@@ -470,7 +498,11 @@ mod tests {
     fn test_histogram_domain_policy_default_nice_ladder() {
         // 缺省 nice 开：峰值计数 9 → 档位上界 10
         let spec = hist_spec_with_y_axis(None);
-        let bins = vec![Bin { left: 0.0, right: 1.0, count: 9 }];
+        let bins = vec![Bin {
+            left: 0.0,
+            right: 1.0,
+            count: 9,
+        }];
         let y_scale = HistogramChart::build_y_scale(&spec, &bins, &hist_plot());
         assert_eq!(y_scale.domain(), (0.0, 10.0));
     }
@@ -479,7 +511,11 @@ mod tests {
     fn test_histogram_domain_policy_exact_tier_headroom_fallback() {
         // 峰值计数恰在档位上（5）→ ×1.1 兜底 5.5
         let spec = hist_spec_with_y_axis(None);
-        let bins = vec![Bin { left: 0.0, right: 1.0, count: 5 }];
+        let bins = vec![Bin {
+            left: 0.0,
+            right: 1.0,
+            count: 5,
+        }];
         let y_scale = HistogramChart::build_y_scale(&spec, &bins, &hist_plot());
         assert!((y_scale.domain().1 - 5.5).abs() < 1e-9);
     }

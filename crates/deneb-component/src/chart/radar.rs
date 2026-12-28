@@ -3,11 +3,11 @@
 //! 将 ChartSpec 和 DataTable 渲染为雷达图的 Canvas 指令。
 //! 使用极坐标系，维度均匀分布在 360°。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::PlotArea;
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
 use deneb_core::*;
 
 /// RadarChart 渲染器
@@ -59,24 +59,29 @@ impl RadarChart {
         let mut hit_regions = Vec::new();
 
         // 背景层
-        layers.update_layer(LayerKind::Background, super::shared::render_background(spec, theme));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background(spec, theme),
+        );
 
         // 网格层（同心多边形 + 轴线）
-        layers.update_layer(LayerKind::Grid, Self::render_grid(
-            theme, n_dims, cx, cy, max_radius, &dimensions,
-        ));
+        layers.update_layer(
+            LayerKind::Grid,
+            Self::render_grid(theme, n_dims, cx, cy, max_radius, &dimensions),
+        );
 
         // 数据层（多边形）
-        let (data_commands, data_regions) = Self::render_data(
-            spec, theme, data, &dimensions, &y_scale,
-            cx, cy, max_radius,
-        )?;
+        let (data_commands, data_regions) =
+            Self::render_data(spec, theme, data, &dimensions, &y_scale, cx, cy, max_radius)?;
         layers.update_layer(LayerKind::Data, data_commands);
         hit_regions.extend(data_regions);
 
         // 标题层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -116,10 +121,16 @@ impl RadarChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background(spec, theme));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background(spec, theme),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -133,17 +144,19 @@ impl RadarChart {
         spec: &ChartSpec,
         data: &DataTable,
     ) -> Result<Vec<String>, ComponentError> {
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "x encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("x field '{}' not found", x_field.name),
-            }
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found", x_field.name),
+                })?;
 
         // 保留顺序，去重
         let mut seen = std::collections::HashSet::new();
@@ -226,7 +239,7 @@ impl RadarChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
         }
 
         // 轴线（中心到每个顶点）
@@ -236,16 +249,13 @@ impl RadarChart {
             let py = cy + max_radius * angle.sin();
 
             output.add_command(DrawCmd::Path {
-                segments: vec![
-                    PathSegment::MoveTo(cx, cy),
-                    PathSegment::LineTo(px, py),
-                ],
+                segments: vec![PathSegment::MoveTo(cx, cy), PathSegment::LineTo(px, py)],
                 fill: None,
                 stroke: Some(theme.grid_stroke()),
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
         }
 
         // 维度标签（顶点外侧）
@@ -289,8 +299,18 @@ impl RadarChart {
         let mut hit_regions = Vec::new();
 
         let default_name = String::new();
-        let x_field_name = spec.encoding.x.as_ref().map(|f| &f.name).unwrap_or(&default_name);
-        let y_field_name = spec.encoding.y.as_ref().map(|f| &f.name).unwrap_or(&default_name);
+        let x_field_name = spec
+            .encoding
+            .x
+            .as_ref()
+            .map(|f| &f.name)
+            .unwrap_or(&default_name);
+        let y_field_name = spec
+            .encoding
+            .y
+            .as_ref()
+            .map(|f| &f.name)
+            .unwrap_or(&default_name);
         let color_field = spec.encoding.color.as_ref();
         let color_field_name = color_field.map(|f| f.name.as_str());
 
@@ -301,7 +321,8 @@ impl RadarChart {
         let color_column = color_field_name.and_then(|name| data.get_column(name));
 
         let row_count = data.row_count();
-        let mut series_map: std::collections::HashMap<Option<String>, Vec<(String, f64, usize)>> = std::collections::HashMap::new();
+        let mut series_map: std::collections::HashMap<Option<String>, Vec<(String, f64, usize)>> =
+            std::collections::HashMap::new();
 
         for row_idx in 0..row_count {
             let x_val = x_column
@@ -333,7 +354,8 @@ impl RadarChart {
             let n_dims = dimensions.len();
 
             // 构建 x → y 映射
-            let mut value_map: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+            let mut value_map: std::collections::HashMap<String, f64> =
+                std::collections::HashMap::new();
             for (x_val, y_val, _) in entries {
                 value_map.insert(x_val.clone(), *y_val);
             }
@@ -366,7 +388,7 @@ impl RadarChart {
                 dash: None,
                 line_cap: None,
                 id: None,
-});
+            });
 
             // 数据点标记 + HitRegion
             for (dim_idx, dim_name) in dimensions.iter().enumerate() {
@@ -378,7 +400,10 @@ impl RadarChart {
                 let py = cy + r * angle.sin();
 
                 // 该维度对应的数据行(顶点圆点与命中区共用)
-                let vertex_row = entries.iter().find(|(x, _, _)| *x == *dim_name).map(|&(_, _, r)| r);
+                let vertex_row = entries
+                    .iter()
+                    .find(|(x, _, _)| *x == *dim_name)
+                    .map(|&(_, _, r)| r);
 
                 // 小圆点(id = 顶点行索引)
                 output.add_command(DrawCmd::Circle {
@@ -388,7 +413,7 @@ impl RadarChart {
                     fill: Some(FillStyle::Color(color.clone())),
                     stroke: None,
                     id: vertex_row.map(|r| r as u32),
-});
+                });
 
                 // HitRegion
                 if let Some(row_idx) = vertex_row {
@@ -399,14 +424,10 @@ impl RadarChart {
                         }
                     }
 
-                    hit_regions.push(HitRegion::from_point(
-                        px,
-                        py,
-                        5.0,
-                        row_idx,
-                        Some(series_idx),
-                        row_data,
-                    ).with_hover(HoverEffect::brighten(0.08)));
+                    hit_regions.push(
+                        HitRegion::from_point(px, py, 5.0, row_idx, Some(series_idx), row_data)
+                            .with_hover(HoverEffect::brighten(0.08)),
+                    );
                 }
             }
         }
@@ -428,8 +449,6 @@ impl RadarChart {
         }
         format!("rgba(128,128,128,{:.2})", alpha)
     }
-
-
 }
 
 #[cfg(test)]
@@ -536,10 +555,7 @@ mod tests {
             Column::new(
                 "val",
                 DataType::Quantitative,
-                vec![
-                    FieldValue::Numeric(50.0),
-                    FieldValue::Numeric(80.0),
-                ],
+                vec![FieldValue::Numeric(50.0), FieldValue::Numeric(80.0)],
             ),
         ]);
 
@@ -637,9 +653,8 @@ mod tests {
     fn test_radar_chart_validate_missing_field() {
         let spec = create_radar_spec();
         let theme = DefaultTheme;
-        let data = DataTable::with_columns(vec![
-            Column::new("wrong_field", DataType::Nominal, vec![]),
-        ]);
+        let data =
+            DataTable::with_columns(vec![Column::new("wrong_field", DataType::Nominal, vec![])]);
 
         let result = RadarChart::render(&spec, &theme, &data);
         assert!(result.is_err());

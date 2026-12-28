@@ -3,13 +3,13 @@
 //! 将 ChartSpec 和 DataTable 渲染为条带图的 Canvas 指令。
 //! 使用 beeswarm 算法避免点重叠。
 
+use crate::chart::ChartOutput;
+use crate::error::ComponentError;
 use crate::layout::{compute_layout, PlotArea};
 use crate::spec::ChartSpec;
 use crate::theme::Theme;
-use crate::chart::ChartOutput;
-use crate::error::ComponentError;
-use deneb_core::*;
 use deneb_core::algorithm::beeswarm::{beeswarm_layout, StripLayout};
+use deneb_core::*;
 use std::collections::HashMap;
 
 /// StripChart 渲染器
@@ -45,31 +45,43 @@ impl StripChart {
         let mut hit_regions = Vec::new();
 
         // 背景层
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, plot_area),
+        );
 
         // 网格层
         if let Some(y_axis) = &layout.y_axis {
-            layers.update_layer(LayerKind::Grid, super::shared::render_grid_horizontal(spec, theme, &y_axis.tick_positions, plot_area));
+            layers.update_layer(
+                LayerKind::Grid,
+                super::shared::render_grid_horizontal(
+                    spec,
+                    theme,
+                    &y_axis.tick_positions,
+                    plot_area,
+                ),
+            );
         }
 
         // 数据层（散点）
         let point_radius = theme.layout_config().point_radius;
-        let (data_commands, point_regions) = Self::render_points(
-            theme,
-            &x_scale,
-            &y_scale,
-            &groups,
-            point_radius,
-        )?;
+        let (data_commands, point_regions) =
+            Self::render_points(theme, &x_scale, &y_scale, &groups, point_radius)?;
         layers.update_layer(LayerKind::Data, data_commands);
         hit_regions.extend(point_regions);
 
         // 轴层
-        layers.update_layer(LayerKind::Axis, super::shared::render_axes(spec, theme, &layout, plot_area, true));
+        layers.update_layer(
+            LayerKind::Axis,
+            super::shared::render_axes(spec, theme, &layout, plot_area, true),
+        );
 
         // 标题层
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, plot_area),
+            );
         }
 
         Ok(ChartOutput {
@@ -109,10 +121,16 @@ impl StripChart {
             height: spec.height - theme.margin().vertical(),
         };
 
-        layers.update_layer(LayerKind::Background, super::shared::render_background_with_border(spec, theme, &plot_area));
+        layers.update_layer(
+            LayerKind::Background,
+            super::shared::render_background_with_border(spec, theme, &plot_area),
+        );
 
         if let Some(title) = &spec.title {
-            layers.update_layer(LayerKind::Title, super::shared::render_title(theme, title, &plot_area));
+            layers.update_layer(
+                LayerKind::Title,
+                super::shared::render_title(theme, title, &plot_area),
+            );
         }
 
         ChartOutput {
@@ -127,17 +145,19 @@ impl StripChart {
         data: &DataTable,
         plot_area: &PlotArea,
     ) -> Result<(BandScale, LinearScale), ComponentError> {
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "x encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("x field '{}' not found", x_field.name),
-            }
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found", x_field.name),
+                })?;
 
         // 获取唯一类别(保持数据首现顺序 — 确定性:HashSet 随机序会导致
         // 每次重渲染条带位置洗牌,同 bar.rs 修过的 bug)
@@ -149,24 +169,21 @@ impl StripChart {
             .filter(|s| seen.insert(s.clone()))
             .collect();
 
-        let x_scale = BandScale::new(
-            categories,
-            plot_area.x,
-            plot_area.x + plot_area.width,
-            0.1,
-        );
+        let x_scale = BandScale::new(categories, plot_area.x, plot_area.x + plot_area.width, 0.1);
 
-        let y_field = spec.encoding.y.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "y encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let y_column = data.get_column(&y_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("y field '{}' not found", y_field.name),
-            }
-        })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("y field '{}' not found", y_field.name),
+                })?;
 
         let mut min: Option<f64> = None;
         let mut max: Option<f64> = None;
@@ -187,12 +204,7 @@ impl StripChart {
         // v5 nice-domain 面：域上界策略单源（显式 axis.y.max / nice
         // 档位 headroom——与布局轴刻度同一策略）
         let max = crate::layout::resolve_y_domain_max(spec, max);
-        let y_scale = LinearScale::new(
-            min,
-            max,
-            plot_area.y + plot_area.height,
-            plot_area.y,
-        );
+        let y_scale = LinearScale::new(min, max, plot_area.y + plot_area.height, plot_area.y);
 
         Ok((x_scale, y_scale))
     }
@@ -203,29 +215,33 @@ impl StripChart {
         spec: &ChartSpec,
         data: &DataTable,
     ) -> Result<Vec<(String, Vec<(f64, usize, Vec<FieldValue>)>)>, ComponentError> {
-        let x_field = spec.encoding.x.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let x_field = spec
+            .encoding
+            .x
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "x encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let y_field = spec.encoding.y.as_ref().ok_or_else(|| {
-            ComponentError::InvalidConfig {
+        let y_field = spec
+            .encoding
+            .y
+            .as_ref()
+            .ok_or_else(|| ComponentError::InvalidConfig {
                 reason: "y encoding is required".to_string(),
-            }
-        })?;
+            })?;
 
-        let x_column = data.get_column(&x_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("x field '{}' not found", x_field.name),
-            }
-        })?;
+        let x_column =
+            data.get_column(&x_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("x field '{}' not found", x_field.name),
+                })?;
 
-        let y_column = data.get_column(&y_field.name).ok_or_else(|| {
-            ComponentError::InvalidConfig {
-                reason: format!("y field '{}' not found", y_field.name),
-            }
-        })?;
+        let y_column =
+            data.get_column(&y_field.name)
+                .ok_or_else(|| ComponentError::InvalidConfig {
+                    reason: format!("y field '{}' not found", y_field.name),
+                })?;
 
         let mut groups: HashMap<String, Vec<(f64, usize, Vec<FieldValue>)>> = HashMap::new();
         let mut group_order: Vec<String> = Vec::new();
@@ -279,11 +295,12 @@ impl StripChart {
         let mut hit_regions = Vec::new();
 
         for (group_idx, (category, points)) in groups.iter().enumerate() {
-            let band_center = x_scale.band_center(category).ok_or_else(|| {
-                ComponentError::InvalidConfig {
-                    reason: format!("category not found in x scale: {}", category),
-                }
-            })?;
+            let band_center =
+                x_scale
+                    .band_center(category)
+                    .ok_or_else(|| ComponentError::InvalidConfig {
+                        reason: format!("category not found in x scale: {}", category),
+                    })?;
 
             let band_width = x_scale.band_width();
 
@@ -291,12 +308,8 @@ impl StripChart {
             let y_values: Vec<f64> = points.iter().map(|(v, _, _)| *v).collect();
 
             // 计算 x 偏移量
-            let offsets = beeswarm_layout(
-                &y_values,
-                StripLayout::Beeswarm,
-                point_radius,
-                band_width,
-            );
+            let offsets =
+                beeswarm_layout(&y_values, StripLayout::Beeswarm, point_radius, band_width);
 
             // 确定颜色
             let color = if groups.len() > 1 {
@@ -316,14 +329,18 @@ impl StripChart {
                     fill: Some(FillStyle::Color(color.clone())),
                     stroke: None,
                     id: Some(*row_idx as u32),
-});
+                });
 
                 let region = HitRegion::from_point(
                     cx,
                     cy,
                     point_radius,
                     *row_idx,
-                    if groups.len() > 1 { Some(group_idx) } else { None },
+                    if groups.len() > 1 {
+                        Some(group_idx)
+                    } else {
+                        None
+                    },
                     row_data.clone(),
                 )
                 .with_hover(HoverEffect::brighten(0.08));
@@ -338,7 +355,7 @@ impl StripChart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spec::{Encoding, Mark, Field};
+    use crate::spec::{Encoding, Field, Mark};
     use crate::theme::DefaultTheme;
 
     fn create_test_data() -> DataTable {
@@ -420,9 +437,7 @@ mod tests {
     fn test_strip_chart_validate_missing_field() {
         let spec = create_test_spec();
         let theme = DefaultTheme;
-        let data = DataTable::with_columns(vec![
-            Column::new("wrong", DataType::Nominal, vec![]),
-        ]);
+        let data = DataTable::with_columns(vec![Column::new("wrong", DataType::Nominal, vec![])]);
 
         let result = StripChart::render(&spec, &theme, &data);
         assert!(result.is_err());
@@ -588,7 +603,10 @@ mod tests {
             Column::new(
                 "category",
                 DataType::Nominal,
-                values.iter().map(|_| FieldValue::Text("A".to_string())).collect(),
+                values
+                    .iter()
+                    .map(|_| FieldValue::Text("A".to_string()))
+                    .collect(),
             ),
             Column::new(
                 "value",
@@ -596,7 +614,12 @@ mod tests {
                 values.iter().map(|v| FieldValue::Numeric(*v)).collect(),
             ),
         ]);
-        let plot = PlotArea { x: 50.0, y: 30.0, width: 300.0, height: 200.0 };
+        let plot = PlotArea {
+            x: 50.0,
+            y: 30.0,
+            width: 300.0,
+            height: 200.0,
+        };
         let (_, y_scale) = StripChart::build_scales(spec, &data, &plot).unwrap();
         y_scale.domain()
     }
